@@ -234,3 +234,9 @@ def test_open_path_uses_the_macos_open_command(monkeypatch: pytest.MonkeyPatch, 
     monkeypatch.setattr(da_menubar.subprocess, "run", lambda args, check: calls.append((args, check)))
     da_menubar._open_path(tmp_path)
     assert calls == [(["/usr/bin/open", str(tmp_path)], False)]
+
+
+def test_bundle_and_notifications_share_one_app_name():
+    # `setup_app.py` runs py2app on import, so read the name from its source.
+    source = (Path(__file__).parent.parent / "setup_app.py").read_text(encoding="utf-8")
+    assert f'APP_NAME = "{da_menubar.APP_NAME}"' in source

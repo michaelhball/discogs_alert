@@ -47,6 +47,12 @@ from discogs_alert.util import (
 
 logger = logging.getLogger(__name__)
 
+# The name macOS shows for the app: the bundle name in `setup_app.py` and the title of its notifications.
+APP_NAME = "discogs alert"
+# rumps creates `~/Library/Application Support/<name>` from the name it is given and shows the name
+# nowhere else, so the folder keeps the package name.
+_RUMPS_NAME = "discogs_alert"
+
 
 # rumps is a hard requirement for actually running the app, but we want
 # importing this module on a non-Mac box (e.g. for testing or for simply
@@ -289,7 +295,7 @@ class MenubarApp:  # pragma: no cover — wired up to AppKit at runtime, not uni
     def __init__(self, cfg: da_config.Config):
         _require_rumps()
         self.controller = MenubarController(cfg)
-        self.app = rumps.App("discogs_alert", title=self.controller.status_title())
+        self.app = rumps.App(_RUMPS_NAME, title=self.controller.status_title())
         self.app.menu = self._menu_items()
         # Refresh the menu titles every few seconds so stats stay current.
         rumps.Timer(self._refresh_menu, interval=5).start()
@@ -328,26 +334,22 @@ class MenubarApp:  # pragma: no cover — wired up to AppKit at runtime, not uni
         if not _sparkle.check_for_updates():
             # Running from source, or built without Sparkle.framework.
             rumps.notification(
-                "discogs_alert", "", "Updates come with the .app from the Releases page; this copy has no updater."
+                APP_NAME, "", "Updates come with the .app from the Releases page; this copy has no updater."
             )
 
     def _on_check_now(self, _sender):
         if self.controller.check_now():
-            rumps.notification("discogs_alert", "", "Checking now…")
+            rumps.notification(APP_NAME, "", "Checking now…")
         else:
             # Worker thread hasn't started its asyncio loop yet — happens
             # only in the brief window between app launch and the first
             # iteration kicking off.
-            rumps.notification(
-                "discogs_alert", "", "Worker not ready yet; try again in a moment"
-            )
+            rumps.notification(APP_NAME, "", "Worker not ready yet; try again in a moment")
 
     def _on_open_config(self, _sender):
         path = da_config.DEFAULT_CONFIG_PATH
         if not path.exists():
-            rumps.notification(
-                "discogs_alert", "Config file not found", str(path)
-            )
+            rumps.notification(APP_NAME, "Config file not found", str(path))
             return
         _open_path(path)
 
@@ -425,7 +427,7 @@ def _run_first_launch_app(config_path: Path, exc) -> None:  # pragma: no cover
     _require_rumps()
     logger.warning("Config not loadable, entering first-launch mode: %s", exc)
 
-    app = rumps.App("discogs_alert", title="🎵 ⚙️")
+    app = rumps.App(_RUMPS_NAME, title="🎵 ⚙️")
     app.menu = [
         rumps.MenuItem(f"Configure: {config_path}", key=""),
         None,
@@ -436,7 +438,7 @@ def _run_first_launch_app(config_path: Path, exc) -> None:  # pragma: no cover
         rumps.MenuItem(
             "Show example config…",
             callback=lambda _s: rumps.notification(
-                "discogs_alert",
+                APP_NAME,
                 "Example config",
                 "See examples/config.example.toml in the source repo.",
             ),

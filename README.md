@@ -52,9 +52,9 @@ Either way you get a `discogs_alert` command (equivalent to `python -m discogs_a
 
 ### macOS `.app` (drag-install, no Python required)
 
-Download the latest `.dmg` from [Releases](https://github.com/michaelhball/discogs_alert/releases), open it, drag `discogs_alert.app` into `/Applications`. The app self-updates via Sparkle whenever a new version is published.
+Download the latest `.dmg` from [Releases](https://github.com/michaelhball/discogs_alert/releases), open it, drag `discogs alert.app` into `/Applications`. The app self-updates via Sparkle whenever a new version is published.
 
-> On first launch, macOS Gatekeeper may say "discogs_alert can't be opened because Apple cannot check it for malicious software." Right-click the app → Open → confirm; you only have to do this once.
+> On first launch, macOS Gatekeeper may say "discogs alert can't be opened because Apple cannot check it for malicious software." Right-click the app → Open → confirm; you only have to do this once.
 
 ### Docker
 
@@ -385,7 +385,7 @@ If you'd rather drag-install a `.app` than `pip install` the package, the projec
 
 ```bash
 $ make sparkle    # once: download Sparkle.framework, so the app can update itself
-$ make app        # build dist/discogs_alert.app
+$ make app        # build "dist/discogs alert.app"
 $ make dmg        # build dist/discogs_alert-X.Y.Z.dmg (the user-facing artifact)
 ```
 

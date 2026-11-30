@@ -134,7 +134,7 @@ commit goes via a branch + PR (direct push to `main` is blocked by
 branch protection):
 
 ```bash
-make app                                                    # → dist/discogs_alert.app
+make app                                                    # → "dist/discogs alert.app"
 make dmg                                                    # → dist/discogs_alert-X.Y.Z.dmg
 make sign                                                   # prints sparkle:edSignature="…" length="…"
 gh release create vX.Y.Z dist/discogs_alert-X.Y.Z.dmg --generate-notes
@@ -173,7 +173,7 @@ After a release:
   ```bash
   gh pr create --base main --head release/vX.Y.Z-appcast --title "Append vX.Y.Z to appcast" --fill
   ```
-- **"discogs_alert can't be opened because Apple cannot check it for
+- **"discogs alert can't be opened because Apple cannot check it for
   malicious software"** on first launch — Gatekeeper, because the app is
   ad-hoc signed and not notarized (the project has no Apple Developer
   Program membership). Right-click → Open, once per install.

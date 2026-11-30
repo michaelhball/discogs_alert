@@ -1,4 +1,4 @@
-# Build / package recipes for the discogs_alert macOS menu-bar app.
+# Build / package recipes for the macOS menu-bar app, "discogs alert".
 #
 # The Python project itself uses uv (see pyproject.toml, uv.lock). This Makefile
 # is for the Mac-specific build pipeline that turns the Python package
@@ -7,8 +7,8 @@
 # Quick start:
 #     make sparkle  # one-time: download Sparkle.framework
 #     make keys     # one-time: generate EdDSA keypair for update signing
-#     make app      # build dist/discogs_alert.app
-#     make dmg      # build dist/discogs_alert.dmg (the user-facing artifact)
+#     make app      # build "dist/discogs alert.app"
+#     make dmg      # build dist/discogs_alert-X.Y.Z.dmg (the user-facing artifact)
 #     make sign     # sign $(DMG) with the private EdDSA key
 #     make appcast  # append a release entry to docs/appcast.xml
 #     make clean    # nuke build/ and dist/
@@ -19,7 +19,8 @@ PYTHON ?= python3
 # Read the version directly from pyproject.toml so we don't have to import
 # the package (which would fail before `pip install -e .`).
 VERSION := $(shell grep '^version' pyproject.toml | head -1 | sed -E 's/.*"([^"]+)".*/\1/')
-APP := dist/discogs_alert.app
+# The bundle name holds a space, so every recipe quotes $(APP).
+APP := dist/discogs alert.app
 DMG := dist/discogs_alert-$(VERSION).dmg
 
 # Use a clean throwaway venv for the app build so py2app's module-graph
@@ -65,13 +66,13 @@ app: $(BUILD_VENV) clean-build
 	fi; \
 	$(BUILD_PY) setup_app.py py2app
 	@echo
-	@echo "✅ Built $(APP)"
+	@echo '✅ Built "$(APP)"'
 	@if [ -d $(SPARKLE_FRAMEWORK) ]; then \
 		echo "   Sparkle.framework bundled — auto-update enabled."; \
 	else \
 		echo "   ⚠️  Sparkle.framework NOT bundled. Run 'make sparkle' if you want auto-update."; \
 	fi
-	@echo "   Test by opening directly: open $(APP)"
+	@echo '   Test by opening directly: open "$(APP)"'
 
 # ---- Sparkle auto-update ---------------------------------------------------
 #
@@ -145,9 +146,9 @@ sign: $(DMG) $(PUB_KEY)
 dmg: app
 	@rm -f $(DMG)
 	@mkdir -p dist/dmg-staging
-	@cp -R $(APP) dist/dmg-staging/
+	@cp -R "$(APP)" dist/dmg-staging/
 	@ln -sf /Applications dist/dmg-staging/Applications
-	hdiutil create -volname "discogs_alert" \
+	hdiutil create -volname "discogs alert" \
 	    -srcfolder dist/dmg-staging \
 	    -ov -format UDZO $(DMG)
 	@rm -rf dist/dmg-staging
@@ -159,7 +160,7 @@ dmg: app
 # clean-build wipes only the build artefacts; users probably don't
 # want `make clean` to nuke their local virtualenv etc.
 clean-build:
-	rm -rf build dist/discogs_alert.app dist/dmg-staging
+	rm -rf build "$(APP)" dist/dmg-staging
 
 clean: clean-build
 	rm -f dist/*.dmg

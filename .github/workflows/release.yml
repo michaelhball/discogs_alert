@@ -194,7 +194,7 @@ jobs:
         env:
           VERSION: ${{ needs.build.outputs.version }}
         run: |
-          plist=dist/discogs_alert.app/Contents/Info.plist
+          plist="dist/discogs alert.app/Contents/Info.plist"
           bundled="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$plist")"
           if [ "$bundled" != "$VERSION" ]; then
             echo "::error::bundle version $bundled does not match version $VERSION"
@@ -205,7 +205,7 @@ jobs:
             echo "::error::SUPublicEDKey in Info.plist is not the staged public key"
             exit 1
           fi
-          test -d dist/discogs_alert.app/Contents/Frameworks/Sparkle.framework
+          test -d "dist/discogs alert.app/Contents/Frameworks/Sparkle.framework"
 
       - name: Build .dmg
         run: make dmg
