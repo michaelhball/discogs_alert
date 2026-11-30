@@ -51,6 +51,10 @@ FILTER_CONDITIONS = "conditions"
 FILTER_PRICE = "price"
 FILTER_ALREADY_ALERTED = "already_alerted"
 
+# The label `MarketplaceFetchError.kind` gives a marketplace page answered with HTTP 429
+# (too many requests). One such answer stops the iteration's remaining marketplace requests.
+MARKETPLACE_RATE_LIMITED = "http_429"
+
 # A 403 burst this large is Cloudflare bot detection, not a per-release oddity.
 CLOUDFLARE_WARN_MIN_403 = 3
 CLOUDFLARE_WARN_MIN_FRACTION = 0.25
@@ -74,6 +78,7 @@ class IterationStats:
     scrapes_attempted: int = 0
     scrapes_ok: int = 0
     scrapes_failed: Counter = dataclasses.field(default_factory=Counter)  # http_403 / http_502 / transport
+    rate_limit_skipped: int = 0  # releases left unchecked after Discogs answered a scrape with HTTP 429
     listings_seen: int = 0
     listings_filtered: Counter = dataclasses.field(default_factory=Counter)  # filter outcome → count
     alerts_sent: int = 0
@@ -111,6 +116,8 @@ class IterationStats:
         if self.scrapes_failed:
             scr += f", {self._fmt(self.scrapes_failed)}"
         parts.append(scr + ")")
+        if self.rate_limit_skipped:
+            parts.append(f"rate limited, {self.rate_limit_skipped} releases not checked")
         lst = f"listings {self.listings_seen}, filtered {sum(self.listings_filtered.values())}"
         if self.listings_filtered:
             lst += f" ({self._fmt(self.listings_filtered)})"
@@ -128,8 +135,24 @@ class IterationStats:
         if self.outcome != "ok":
             return self.error or "unknown error"
         if self.scrapes_attempted > 0 and self.scrapes_ok == 0:
+            if self.rate_limit_skipped:
+                return "Discogs is rate-limiting marketplace requests (HTTP 429), so no listings were checked"
             return f"all {self.scrapes_attempted} marketplace scrapes failed"
         return None
+
+    def shortfall(self) -> str | None:
+        """What an iteration that did check listings left unchecked, in one line, or None."""
+
+        if self.rate_limit_skipped:
+            return (
+                f"Discogs rate-limited marketplace requests (HTTP 429): "
+                f"{self.rate_limit_skipped} of {self.wantlist_size} releases not checked"
+            )
+        return None
+
+    @property
+    def marketplace_rate_limited(self) -> bool:
+        return self.scrapes_failed.get(MARKETPLACE_RATE_LIMITED, 0) > 0
 
     @property
     def cloudflare_blocked(self) -> int:
@@ -338,26 +361,39 @@ async def _gated_process_release(
     stats: IterationStats,
 ) -> int:
     """One release end-to-end: optional /marketplace/stats gate, then a
-    semaphore-capped marketplace scrape if the gate doesn't skip.
+    marketplace scrape if the gate doesn't skip.
+
+    The semaphore covers the gate as well as the scrape, so only
+    ``max_concurrency`` releases are in progress at a time. Every other release
+    is still waiting when Discogs answers a scrape with HTTP 429, and is then
+    skipped without a request: more requests would be rejected as well and
+    would lengthen the rate limit.
     """
 
-    if use_stats_gate:
-        stats.gate_checked += 1
-        release_stats = await user_token_client.get_release_stats(release.id)
-        if not isinstance(release_stats, da_entities.ReleaseStats):
-            stats.gate_failed += 1
-            logger.debug("stats lookup failed for release %s; scraping anyway", release.id)
-        else:
-            skip_reason = stats_skip_reason(release_stats, release, currency)
-            if skip_reason is not None:
-                stats.gate_skipped[skip_category(skip_reason)] += 1
-                logger.debug(
-                    "skipping marketplace scrape for %s: %s", release.display_title, skip_reason,
-                    extra={"release_id": release.id, "skip_reason": skip_reason},
-                )
-                return 0
-
     async with semaphore:
+        if stats.marketplace_rate_limited:
+            stats.rate_limit_skipped += 1
+            return 0
+
+        if use_stats_gate:
+            stats.gate_checked += 1
+            release_stats = await user_token_client.get_release_stats(release.id)
+            if not isinstance(release_stats, da_entities.ReleaseStats):
+                stats.gate_failed += 1
+                logger.debug("stats lookup failed for release %s; scraping anyway", release.id)
+            else:
+                skip_reason = stats_skip_reason(release_stats, release, currency)
+                if skip_reason is not None:
+                    stats.gate_skipped[skip_category(skip_reason)] += 1
+                    logger.debug(
+                        "skipping marketplace scrape for %s: %s", release.display_title, skip_reason,
+                        extra={"release_id": release.id, "skip_reason": skip_reason},
+                    )
+                    return 0
+
+        if stats.marketplace_rate_limited:
+            stats.rate_limit_skipped += 1
+            return 0
         return await process_release(
             release, client_anon, currency, country,
             seller_filters, record_filters, country_whitelist, country_blacklist,
@@ -484,6 +520,13 @@ async def loop(
                 "on this IP (VPN?) is likely; those releases were NOT checked. Consider lowering "
                 "runtime.max_concurrency.",
                 stats.cloudflare_blocked, stats.scrapes_attempted,
+            )
+        elif stats.rate_limit_skipped:
+            logger.warning(
+                "Discogs answered a marketplace request with HTTP 429 (too many requests), so this iteration "
+                "stopped its marketplace requests: %d of %d releases were NOT checked. The next iteration "
+                "tries again.",
+                stats.rate_limit_skipped, stats.wantlist_size,
             )
         elif stats.scrapes_attempted > 0 and stats.scrapes_ok == 0:
             logger.warning(
