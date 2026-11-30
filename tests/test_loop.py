@@ -7,6 +7,8 @@ pytest-asyncio runs them in `auto` mode (configured in pyproject).
 
 import asyncio
 import json
+import time
+from datetime import datetime
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
@@ -651,8 +653,9 @@ class RateLimitedAfterAnonClient:
     Discogs answers every later fetch with HTTP 429 (too many requests).
     """
 
-    def __init__(self, ok_calls: int):
+    def __init__(self, ok_calls: int, retry_after: float | None = None):
         self.ok_calls = ok_calls
+        self.retry_after = retry_after
         self.calls = 0
         self.aclose = AsyncMock()
 
@@ -661,7 +664,7 @@ class RateLimitedAfterAnonClient:
         call = self.calls
         await asyncio.sleep(0)  # let the other in-progress releases run, as a real request does
         if call > self.ok_calls:
-            raise da_client.MarketplaceFetchError(release_id, 429)
+            raise da_client.MarketplaceFetchError(release_id, 429, retry_after=self.retry_after)
         return []
 
 
@@ -715,8 +718,10 @@ async def test_loop_stops_marketplace_requests_after_a_429(
     assert api.stats_calls == anon.calls
 
     assert stats.problem() is None  # three releases were checked, so this is not an outage
+    resume = datetime.fromtimestamp(stats.marketplace_retry_at).strftime("%H:%M")
     assert stats.shortfall() == (
-        f"Discogs rate-limited marketplace requests (HTTP 429): {stats.rate_limit_skipped} of 40 releases not checked"
+        f"Discogs rate-limited marketplace requests (HTTP 429): {stats.rate_limit_skipped} of 40 releases "
+        f"not checked; requests resume at {resume}"
     )
     assert f"{stats.rate_limit_skipped} of 40 releases were NOT checked" in caplog.text
     assert f"rate limited, {stats.rate_limit_skipped} releases not checked" in stats.summary()
@@ -727,7 +732,65 @@ async def test_loop_reports_a_rate_limit_that_let_no_release_through(tmp_path: P
     stats = await _loop_over_wantlist(tmp_path, monkeypatch, releases=40, anon=anon, api=CountingUserTokenClient())
 
     assert anon.calls <= 2 and stats.scrapes_ok == 0
-    assert stats.problem() == "Discogs is rate-limiting marketplace requests (HTTP 429), so no listings were checked"
+    resume = datetime.fromtimestamp(stats.marketplace_retry_at).strftime("%H:%M")
+    assert stats.problem() == (
+        f"Discogs is rate-limiting marketplace requests (HTTP 429), so no listings were checked; "
+        f"requests resume at {resume}"
+    )
+
+
+async def test_loop_waits_out_the_time_discogs_asks_for(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    # Discogs answered the 22nd page of a real check with "Retry-After: 3600". A check a minute
+    # later must not request a page: Discogs would refuse it too.
+    first_anon = RateLimitedAfterAnonClient(ok_calls=3, retry_after=3600)
+    before = time.time()
+    api = CountingUserTokenClient()
+    first = await _loop_over_wantlist(tmp_path, monkeypatch, releases=40, anon=first_anon, api=api)
+    assert before + 3600 <= first.marketplace_retry_at <= time.time() + 3600
+
+    second_anon, second_api = RateLimitedAfterAnonClient(ok_calls=40), CountingUserTokenClient()
+    second = await _loop_over_wantlist(tmp_path, monkeypatch, releases=40, anon=second_anon, api=second_api)
+
+    assert second_anon.calls == 0 and second_api.stats_calls == 0
+    assert second.rate_limit_skipped == 40 and second.scrapes_attempted == 0
+    assert second.marketplace_retry_at == first.marketplace_retry_at
+    assert second.problem().startswith("Discogs is rate-limiting marketplace requests (HTTP 429)")
+    assert "requests resume at" in second.summary()
+
+
+async def test_loop_requests_pages_again_once_the_wait_has_passed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    with da_state.AlertStore(tmp_path / "state.db") as store:
+        store.set_meta(da_loop.MARKETPLACE_RETRY_AT_KEY, repr(time.time() - 1))
+
+    anon = RateLimitedAfterAnonClient(ok_calls=40)
+    stats = await _loop_over_wantlist(tmp_path, monkeypatch, releases=5, anon=anon, api=CountingUserTokenClient())
+
+    assert anon.calls == 5 and stats.scrapes_ok == 5 and stats.rate_limit_skipped == 0
+    assert stats.marketplace_retry_at is None and stats.problem() is None
+    with da_state.AlertStore(tmp_path / "state.db") as store:
+        assert store.get_meta(da_loop.MARKETPLACE_RETRY_AT_KEY) is None
+
+
+async def test_loop_waits_a_default_time_after_a_429_that_names_none(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    anon = RateLimitedAfterAnonClient(ok_calls=0)
+    before = time.time()
+    stats = await _loop_over_wantlist(tmp_path, monkeypatch, releases=5, anon=anon, api=CountingUserTokenClient())
+    wait = stats.marketplace_retry_at - before
+    assert da_loop.DEFAULT_RATE_LIMIT_WAIT_SECONDS <= wait <= da_loop.DEFAULT_RATE_LIMIT_WAIT_SECONDS + 5
+
+
+async def test_loop_caps_an_absurd_wait(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    anon = RateLimitedAfterAnonClient(ok_calls=0, retry_after=10**9)
+    stats = await _loop_over_wantlist(tmp_path, monkeypatch, releases=5, anon=anon, api=CountingUserTokenClient())
+    assert stats.marketplace_retry_at <= time.time() + da_loop.MAX_RATE_LIMIT_WAIT_SECONDS
+
+
+async def test_loop_ignores_a_damaged_stored_wait(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    with da_state.AlertStore(tmp_path / "state.db") as store:
+        store.set_meta(da_loop.MARKETPLACE_RETRY_AT_KEY, "not a number")
+    anon = RateLimitedAfterAnonClient(ok_calls=40)
+    stats = await _loop_over_wantlist(tmp_path, monkeypatch, releases=3, anon=anon, api=CountingUserTokenClient())
+    assert stats.scrapes_ok == 3
 
 
 async def test_loop_keeps_scraping_after_failures_other_than_429(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
