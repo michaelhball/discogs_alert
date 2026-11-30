@@ -205,6 +205,11 @@ jobs:
             echo "::error::SUPublicEDKey in Info.plist is not the staged public key"
             exit 1
           fi
+          # Sparkle installs updates without asking only when this key is true.
+          if [ "$(/usr/libexec/PlistBuddy -c 'Print :SUAutomaticallyUpdate' "$plist")" != "true" ]; then
+            echo "::error::SUAutomaticallyUpdate is not true in Info.plist"
+            exit 1
+          fi
           test -d "dist/discogs alert.app/Contents/Frameworks/Sparkle.framework"
           # The app icon, and the menu-bar icon the app loads at launch.
           test -f "dist/discogs alert.app/Contents/Resources/AppIcon.icns"

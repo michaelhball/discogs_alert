@@ -103,6 +103,10 @@ if HAVE_SPARKLE:
     PLIST["SUPublicEDKey"] = SPARKLE_PUBLIC_KEY
     PLIST["SUEnableAutomaticChecks"] = True
     PLIST["SUScheduledCheckInterval"] = 86400  # check once a day
+    # Sparkle downloads a new version in the background and installs it when the app quits.
+    # When the app has not quit for a week (Sparkle's default), Sparkle offers the install in a
+    # window. Without this key Sparkle asks the user before each install.
+    PLIST["SUAutomaticallyUpdate"] = True
 
 OPTIONS = {
     # No ``argv_emulation`` because we don't need to receive

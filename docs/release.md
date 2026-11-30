@@ -106,8 +106,11 @@ curl -fsSI "$(gh release view v0.1.1 --json assets --jq '.assets[0].url')"
 ```
 
 Existing `.app` installs poll the appcast on launch + once a day,
-download the new DMG, verify the EdDSA signature, and prompt the user
-to install. The appcast PR has to be merged first — until then the
+download the new DMG in the background, verify the EdDSA signature, and
+install the update when the app quits; the next launch runs the new
+version. An app that has not quit for a week offers the install in a
+window. "Check for updates…" in the menu runs the same check on demand.
+The appcast PR has to be merged first — until then the
 new `<item>` isn't served from Pages, so existing installs won't see
 the new version. GitHub starts no workflow for a pull request that a
 workflow opened with its own token, so the required checks on the appcast
