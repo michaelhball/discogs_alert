@@ -291,15 +291,28 @@ def test_menu_keeps_its_quit_item_after_a_refresh(monkeypatch: pytest.MonkeyPatc
     assert app.app.kwargs["quit_button"] is None
 
 
-def test_menu_names_the_running_version_above_the_quit_item(monkeypatch: pytest.MonkeyPatch):
+def test_menu_ends_with_version_update_check_and_quit(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(da_menubar, "rumps", _fake_rumps())
     app = da_menubar.MenubarApp(_minimal_config())
 
     app._refresh_menu(None)
-    version_item = app.app.menu[-2]
+    separator, version_item, update_item, quit_item = app.app.menu[-4:]
+    assert separator is None
     assert version_item.title == f"Version {discogs_alert.__version__}"
     # rumps greys out an item that has no callback, so the line cannot be clicked.
     assert version_item.callback is None
+    assert update_item.title == "Check for updates…"
+    assert quit_item.title == "Quit discogs alert"
+
+
+def test_menu_names_discogs_in_the_marketplace_check(monkeypatch: pytest.MonkeyPatch):
+    # "Check now" beside "Check for updates…" did not say what it checks.
+    monkeypatch.setattr(da_menubar, "rumps", _fake_rumps())
+    app = da_menubar.MenubarApp(_minimal_config())
+
+    titles = [item.title for item in app.app.menu if item is not None]
+    assert "Check Discogs now" in titles
+    assert not any(title.startswith("Reveal") for title in titles)
 
 
 def test_bundle_and_notifications_share_one_app_name():
