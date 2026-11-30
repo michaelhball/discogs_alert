@@ -15,6 +15,18 @@ TELEGRAM_API_BASE = "https://api.telegram.org"
 HTTP_TIMEOUT_SECONDS = 10
 
 
+def _retry_after_from_body(resp: httpx.Response) -> float | None:
+    """The wait Telegram names for a flood-control refusal: `parameters.retry_after` in the
+    JSON body, in seconds. None when the body carries no such number.
+    """
+
+    try:
+        seconds = float(resp.json()["parameters"]["retry_after"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    return seconds if seconds > 0 else None
+
+
 class TelegramAlerter(Alerter):
     def __init__(self, telegram_token: str, telegram_chat_id: str):
         self.bot_token = telegram_token
@@ -38,6 +50,8 @@ class TelegramAlerter(Alerter):
             return False
         if resp.status_code != 200:
             self.rate_limit_wait = log_alerter_failure("Telegram", resp.status_code, resp.text, resp.headers)
+            if resp.status_code == 429:
+                self.rate_limit_wait = _retry_after_from_body(resp) or self.rate_limit_wait
             return False
         self.rate_limit_wait = None
         return True

@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from discogs_alert import config as da_config, outage as da_outage, state as da_state
-from discogs_alert.loop import IterationStats
+from discogs_alert.loop import alerts_held_until, hold_alerts, IterationStats
 
 HOUR = 3600.0
 
@@ -130,3 +130,34 @@ def test_check_for_config_never_raises(tmp_path: Path, monkeypatch: pytest.Monke
     monkeypatch.setattr(da_state, "AlertStore", boom)
     assert da_outage.check_for_config(cfg, _blocked(), FakeAlerter()) is None
     assert "outage check failed" in caplog.text
+
+
+class RateLimitedAlerter(FakeAlerter):
+    """Stand-in for an alert service that refuses every message as one too many and names a wait."""
+
+    def __init__(self, wait: float):
+        super().__init__(ok=False)
+        self.rate_limit_wait = wait
+
+
+def test_notification_waits_while_the_alert_service_holds_messages(store):
+    # The loop found the alert service's message limit reached and stored the end of the wait.
+    alerter = FakeAlerter()
+    da_outage.check(store, alerter, _blocked(), HOUR, now=1000.0)
+    hold_alerts(store, alerter, 3600)
+
+    assert da_outage.check(store, alerter, _blocked(), HOUR, now=1000.0 + HOUR) is None
+    assert alerter.calls == []
+    assert store.get_meta(da_outage.NOTIFIED_AT_KEY) is None  # still owed once the wait is over
+
+
+def test_rate_limited_notification_holds_the_messages_after_it(store):
+    alerter = RateLimitedAlerter(wait=3600)
+    da_outage.check(store, alerter, _blocked(), HOUR, now=1000.0)
+    assert da_outage.check(store, alerter, _blocked(), HOUR, now=1000.0 + HOUR) is None
+    assert len(alerter.calls) == 1
+    assert alerts_held_until(store, alerter) is not None
+
+    assert da_outage.check(store, alerter, _blocked(), HOUR, now=1000.0 + 2 * HOUR) is None
+    assert len(alerter.calls) == 1  # no second attempt during the wait
+

@@ -17,6 +17,7 @@ mark-as-seen'd; next loop iteration retries (assuming the issue clears).
 from __future__ import annotations
 
 import logging
+import time
 from collections.abc import Mapping
 from typing import Any
 
@@ -46,6 +47,18 @@ def parse_retry_after_seconds(headers: Mapping[str, Any]) -> float | None:
         return float(raw)
     except (TypeError, ValueError):
         return None
+
+
+def seconds_until(unix_time: Any, now: float | None = None) -> float | None:
+    """Seconds from now until a time given as Unix seconds, as some services name the
+    end of a rate limit. None when the value is missing, unparseable or not in the future.
+    """
+
+    try:
+        remaining = float(unix_time) - (time.time() if now is None else now)
+    except (TypeError, ValueError):
+        return None
+    return remaining if remaining > 0 else None
 
 
 def log_alerter_failure(

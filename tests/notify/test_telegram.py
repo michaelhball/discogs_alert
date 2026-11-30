@@ -68,3 +68,30 @@ def test_connection_error_log_omits_the_bot_token(monkeypatch: pytest.MonkeyPatc
     assert alerter.send_alert("title", "body") is False
     assert "ConnectError" in caplog.text
     assert "TEST_TOKEN" not in caplog.text
+
+
+def _flood_refusal(body: dict):
+    def _post(url, json=None, timeout=None):
+        return httpx.Response(429, json=body)
+
+    return _post
+
+
+def test_flood_control_refusal_waits_the_seconds_telegram_names(monkeypatch: pytest.MonkeyPatch, alerter):
+    # Telegram names the wait in the JSON body (`parameters.retry_after`), not in a header.
+    body = {
+        "ok": False,
+        "error_code": 429,
+        "description": "Too Many Requests: retry after 37",
+        "parameters": {"retry_after": 37},
+    }
+    monkeypatch.setattr(httpx, "post", _flood_refusal(body))
+    assert alerter.send_alert("t", "b") is False
+    assert alerter.rate_limit_wait == 37
+
+
+def test_flood_control_refusal_without_a_wait_uses_the_default(monkeypatch: pytest.MonkeyPatch, alerter):
+    monkeypatch.setattr(httpx, "post", _flood_refusal({"ok": False, "error_code": 429}))
+    assert alerter.send_alert("t", "b") is False
+    assert alerter.rate_limit_wait == 300
+

@@ -134,6 +134,23 @@ def test_menu_says_when_alerts_are_on_hold(tmp_path: Path, monkeypatch: pytest.M
     assert any(title.startswith("Notification limit reached: 21 alerts wait until ") for title in titles)
     assert app.controller.error_str() is None and app.controller.status_title() is None
 
+    # The line goes once the time the alert service named has passed, without a further check.
+    app.controller._last_stats.alerts_retry_at = datetime.now().timestamp() - 1
+    assert app.controller.notice_str() is None
+
+
+def test_failing_alerts_show_as_a_warning(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    stats = da_loop.IterationStats(scrapes_attempted=5, scrapes_ok=5, alerts_failed=3, alerts_held=7)
+    stats.alert_failure_streak = da_loop.MAX_ALERT_FAILURES_IN_A_ROW
+    _write_heartbeat(tmp_path, stats, datetime.now())
+    monkeypatch.setattr(da_menubar, "rumps", _fake_rumps())
+    app = da_menubar.MenubarApp(_minimal_config())
+    app.controller.checking = True
+
+    assert app.controller.error_str() == "⚠️ Alerts are failing: 3 sends failed, 7 alerts wait for the next check"
+    assert app.controller.status_title() == "⚠️"
+    assert app.controller.notice_str() is None
+
 
 def test_restore_last_run_without_files_leaves_the_defaults(tmp_path: Path):
     ctl = da_menubar.MenubarController(_minimal_config())

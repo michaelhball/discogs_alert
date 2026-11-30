@@ -848,6 +848,7 @@ async def test_loop_holds_alerts_after_the_alert_service_refuses_one(tmp_path: P
     assert stats.alerts_sent == 3 and stats.alerts_failed == 0 and stats.alerts_held == 7
     assert before + 44537 <= stats.alerts_retry_at <= time.time() + 44537
     assert stats.problem() is None and stats.shortfall() is None  # the checks themselves work
+    assert stats.alert_failure() is None
     assert stats.alert_hold().startswith("Notification limit reached: 7 alerts wait until ")
     assert "held 7 (alert service limit reached; sending resumes at " in stats.summary()
     with da_state.AlertStore(tmp_path / "state.db") as store:
@@ -886,6 +887,60 @@ async def test_wait_of_one_alert_service_does_not_hold_another(tmp_path: Path, m
         tmp_path, monkeypatch, releases=2, anon=TwoListingsAnonClient(), api=CountingUserTokenClient(), alerter=alerter
     )
     assert stats.alerts_sent == 4 and stats.alerts_held == 0
+
+
+class DeadAlerter(da_alert_base.Alerter):
+    """Stand-in for an alert service that refuses every message without naming a wait,
+    as a service does whose token was revoked.
+    """
+
+    def __init__(self):
+        self.attempts = 0
+
+    def send_alert(self, message_title: str, message_body: str) -> bool:
+        self.attempts += 1
+        return False
+
+
+async def test_loop_stops_sending_after_three_failures_in_a_row(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    # A revoked token used to cost one refused request per waiting listing on every check.
+    alerter = DeadAlerter()
+    stats = await _loop_over_wantlist(
+        tmp_path, monkeypatch, releases=5, anon=TwoListingsAnonClient(), api=CountingUserTokenClient(), alerter=alerter
+    )
+
+    assert alerter.attempts == 3
+    assert stats.alerts_failed == 3 and stats.alerts_held == 7 and stats.alerts_retry_at is None
+    assert stats.alert_failure() == "Alerts are failing: 3 sends failed, 7 alerts wait for the next check"
+    assert stats.alert_hold() is None  # no time is named, so this is a failure and not a hold
+
+    # No wait is stored: the next check tries again, three times at most.
+    await _loop_over_wantlist(
+        tmp_path, monkeypatch, releases=5, anon=TwoListingsAnonClient(), api=CountingUserTokenClient(), alerter=alerter
+    )
+    assert alerter.attempts == 6
+
+
+class FlakyAlerter(da_alert_base.Alerter):
+    """Stand-in for an alert service that refuses every second message."""
+
+    def __init__(self):
+        self.attempts = 0
+
+    def send_alert(self, message_title: str, message_body: str) -> bool:
+        self.attempts += 1
+        return self.attempts % 2 == 0
+
+
+async def test_scattered_failures_do_not_stop_the_other_alerts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    # One listing whose alert the service rejects must not hold up the listings after it.
+    alerter = FlakyAlerter()
+    stats = await _loop_over_wantlist(
+        tmp_path, monkeypatch, releases=5, anon=TwoListingsAnonClient(), api=CountingUserTokenClient(), alerter=alerter
+    )
+    assert alerter.attempts == 10
+    assert stats.alerts_sent == 5 and stats.alerts_failed == 5 and stats.alerts_held == 0
+    assert stats.alert_hold() is None and stats.alert_failure() is None
 
 
 def test_alert_hold_ends_when_its_time_has_passed():
