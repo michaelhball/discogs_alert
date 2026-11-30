@@ -96,6 +96,7 @@ discogs_alert/
   config.py          # pydantic schema + TOML loader for ~/.discogs_alert/config.toml
   state.py           # SQLite AlertStore (dedup)
   menubar.py         # rumps menu-bar app + MenubarController
+  resources/         # MenuBarIcon.pdf, the menu-bar icon (rendered by `make icons`)
   _sparkle.py        # PyObjC bridge for Sparkle auto-update (only active in .app)
   alert/
     base.py, ntfy.py, pushbullet.py, telegram.py, gmail.py
@@ -110,13 +111,14 @@ discogs_alert/
   py.typed           # PEP 561 marker
 
 docker/              # Dockerfile (Alpine, uv-based multi-stage, non-root) + launchd plist template
+macos/               # AppIcon.svg + MenuBarIcon.svg (icon sources) and AppIcon.icns (rendered by `make icons`)
 docs/                # release.md, appcast.xml (Sparkle feed served via Pages)
 examples/            # config.example.toml
 scripts/             # append_to_appcast.py (used by the release workflow)
 tests/               # pytest + pytest-asyncio (auto mode); offline by default,
                      #   network tests gated with @pytest.mark.online + --online
 .github/workflows/   # pr_checks.yml, release.yml (tag push publishes; a manual run only builds), online_check.yml (daily real-page parse)
-Makefile             # make app / dmg / sparkle / keys / sign / secrets
+Makefile             # make app / dmg / icons / sparkle / keys / sign / secrets
 setup_app.py         # py2app config for the .app bundle
 ```
 

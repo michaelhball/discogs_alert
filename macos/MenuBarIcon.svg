@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="-1.333 -1.333 26.667 26.667">
+  <!-- Drawn in black on a 24-unit grid. macOS recolours a template image for light and dark menu bars.
+       rumps shows every icon at 20 points, so the viewBox adds a margin that leaves the drawing 18 points wide. -->
+  <g fill="none" stroke="black" stroke-linecap="round" stroke-linejoin="round">
+    <ellipse cx="7.7" cy="5.4" rx="1.65" ry="4.1" transform="rotate(-22 7.7 5.4)" stroke-width="1.6" />
+    <ellipse cx="16.3" cy="5.4" rx="1.65" ry="4.1" transform="rotate(22 16.3 5.4)" stroke-width="1.6" />
+    <circle cx="12" cy="15.8" r="6.5" stroke-width="1.8" />
+    <path d="M8.6 14.2a3.9 3.9 0 0 1 1.9-2" stroke-width="1.3" />
+    <path d="M15.4 17.4a3.9 3.9 0 0 1-1.9 2" stroke-width="1.3" />
+  </g>
+  <circle cx="12" cy="15.8" r="1.7" fill="black" />
+</svg>

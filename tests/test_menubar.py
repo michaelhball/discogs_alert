@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+import discogs_alert
 from discogs_alert import config as da_config, menubar as da_menubar
 
 
@@ -29,14 +30,20 @@ def _minimal_config(**overrides) -> da_config.Config:
 
 def test_status_title_default():
     ctl = da_menubar.MenubarController(_minimal_config())
-    # No iteration has run, no error → the bare emoji.
-    assert ctl.status_title() == "🎵"
+    # No error → the icon alone, with no text beside it.
+    assert ctl.status_title() is None
 
 
 def test_status_title_with_error():
     ctl = da_menubar.MenubarController(_minimal_config())
     ctl.last_error = "boom"
-    assert "⚠️" in ctl.status_title()
+    assert ctl.status_title() == "⚠️"
+
+
+def test_menu_bar_icon_ships_inside_the_package():
+    # rumps raises at launch when the file is missing, so the wheel and the .app must both carry it.
+    assert da_menubar.MENU_BAR_ICON.read_bytes().startswith(b"%PDF")
+    assert da_menubar.MENU_BAR_ICON.is_relative_to(Path(discogs_alert.__file__).parent)
 
 
 def test_last_check_str_never():

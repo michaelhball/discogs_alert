@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-38 -38 588 588" width="1024" height="1024">
+  <!-- The icon tile is 512 units wide; the viewBox adds the margin macOS expects around an app icon. -->
+  <defs>
+    <linearGradient id="bg" x2="1" y2="1">
+      <stop stop-color="#1E3A8A" />
+      <stop offset="1" stop-color="#5B21B6" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="111" fill="url(#bg)" />
+  <g transform="translate(0 -14.5)">
+    <!-- Ears, white with lavender insides. -->
+    <path d="M205.43,253.03 C147.93,198.18 93.13,92.12 146.98,69.26 C200.83,46.41 239.06,159.5 238.57,238.97 Z" fill="#FFFFFF" />
+    <path d="M273.43,238.97 C272.94,159.5 311.17,46.41 365.02,69.26 C418.87,92.12 364.07,198.18 306.57,253.03 Z" fill="#FFFFFF" />
+    <path d="M202.46,199.97 C194.73,203.26 168.97,172.25 153.88,136.71 C145.3,116.5 146.59,96.59 156.75,92.28 C166.91,87.96 182.12,100.87 190.7,121.08 C205.79,156.62 210.2,196.69 202.46,199.97 Z" fill="#B9ABFF" />
+    <path d="M309.54,199.97 C301.8,196.69 306.21,156.62 321.3,121.08 C329.88,100.87 345.09,87.96 355.25,92.28 C365.41,96.59 366.7,116.5 358.12,136.71 C343.03,172.25 317.27,203.26 309.54,199.97 Z" fill="#B9ABFF" />
+    <!-- The record is the bunny's head: a white rim around dark vinyl. -->
+    <circle cx="256" cy="338" r="134" fill="#FFFFFF" />
+    <circle cx="256" cy="338" r="118" fill="#17124F" />
+    <!-- Two light reflections across the vinyl. -->
+    <path d="M256,338 L311.4,233.81 A118,118 0 0 1 360.19,282.6 Z" fill="#FFFFFF" opacity="0.16" />
+    <path d="M256,338 L200.6,442.19 A118,118 0 0 1 151.81,393.4 Z" fill="#FFFFFF" opacity="0.16" />
+    <!-- Grooves, the label and the spindle hole. -->
+    <circle cx="256" cy="338" r="101" fill="none" stroke="#4C3FB8" stroke-width="4" />
+    <circle cx="256" cy="338" r="84" fill="none" stroke="#4C3FB8" stroke-width="4" />
+    <circle cx="256" cy="338" r="67" fill="none" stroke="#4C3FB8" stroke-width="4" />
+    <circle cx="256" cy="338" r="50" fill="#B9ABFF" />
+    <circle cx="256" cy="338" r="12" fill="#FFFFFF" />
+  </g>
+</svg>
