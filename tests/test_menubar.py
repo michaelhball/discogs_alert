@@ -14,7 +14,23 @@ from types import SimpleNamespace
 import pytest
 
 import discogs_alert
-from discogs_alert import config as da_config, menubar as da_menubar
+from discogs_alert import (
+    config as da_config,
+    heartbeat as da_heartbeat,
+    loop as da_loop,
+    menubar as da_menubar,
+    state as da_state,
+)
+
+
+@pytest.fixture(autouse=True)
+def _files_under_tmp_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Point the default state DB and heartbeat file into the test's own folder, so no test
+    reads or writes the files of a real install in the home folder.
+    """
+
+    monkeypatch.setattr(da_state, "DEFAULT_STATE_PATH", tmp_path / "state.db")
+    monkeypatch.setattr(da_heartbeat, "DEFAULT_HEARTBEAT_PATH", tmp_path / "last_run.json")
 
 
 def _minimal_config(**overrides) -> da_config.Config:
@@ -54,8 +70,61 @@ def test_last_check_str_never():
 
 def test_last_check_str_after_check():
     ctl = da_menubar.MenubarController(_minimal_config())
-    ctl.last_check_at = datetime(2026, 5, 9, 12, 34, 56)
+    ctl.last_check_at = datetime.now().replace(hour=12, minute=34, second=56)
     assert ctl.last_check_str() == "Last check: 12:34:56"
+
+
+def test_last_check_str_names_the_date_of_a_check_on_an_earlier_day():
+    ctl = da_menubar.MenubarController(_minimal_config())
+    ctl.last_check_at = datetime(2026, 5, 9, 12, 34, 56)
+    assert ctl.last_check_str() == "Last check: 9 May 12:34"
+
+
+def _write_heartbeat(tmp_path: Path, stats: da_loop.IterationStats, written_at: datetime) -> None:
+    payload = da_heartbeat.build_heartbeat(stats, alerter="NTFY", interval_seconds=60, now=written_at.timestamp())
+    da_heartbeat.write_heartbeat(tmp_path / "last_run.json", payload)
+
+
+def test_restore_last_run_reads_the_last_check_and_the_alert_counts(tmp_path: Path):
+    # A relaunched app showed "Last check: never" and no alerts until its first check ended.
+    checked_at = datetime.now().replace(hour=9, minute=8, second=7, microsecond=0)
+    _write_heartbeat(tmp_path, da_loop.IterationStats(scrapes_attempted=5, scrapes_ok=5), checked_at)
+    with da_state.AlertStore(tmp_path / "state.db") as store:
+        store.mark_seen(11, 1, "Now For Sale: A", "https://www.discogs.com/sell/item/11")
+        store.mark_seen(22, 2, "Now For Sale: B", "https://www.discogs.com/sell/item/22")
+
+    ctl = da_menubar.MenubarController(_minimal_config())
+    ctl.restore_last_run()
+
+    assert ctl.last_check_str() == "Last check: 09:08:07"
+    assert ctl.alerts_str() == "Alerts (24h): 2 / total: 2"
+    assert ctl.error_str() is None
+
+
+def test_restore_last_run_reads_the_problem_of_the_last_check(tmp_path: Path):
+    _write_heartbeat(tmp_path, da_loop.IterationStats(scrapes_attempted=334), datetime.now())
+    ctl = da_menubar.MenubarController(_minimal_config())
+    ctl.restore_last_run()
+    assert ctl.error_str() == "⚠️ all 334 marketplace scrapes failed"
+
+    _write_heartbeat(tmp_path, da_loop.IterationStats(outcome="error", error="HTTP 401"), datetime.now())
+    ctl.restore_last_run()
+    assert ctl.error_str() == "⚠️ HTTP 401"
+
+
+def test_restore_last_run_without_files_leaves_the_defaults(tmp_path: Path):
+    ctl = da_menubar.MenubarController(_minimal_config())
+    ctl.restore_last_run()
+    assert ctl.last_check_str() == "Last check: never"
+    assert ctl.alerts_str() == "Alerts (24h): 0 / total: 0"
+    assert not (tmp_path / "state.db").exists()  # reading the counts must not create the store
+
+
+def test_restore_last_run_survives_a_damaged_heartbeat(tmp_path: Path):
+    (tmp_path / "last_run.json").write_text('{"written_at_ts": "not a number", "iteration": {"scrapes_ok": []}}')
+    ctl = da_menubar.MenubarController(_minimal_config())
+    ctl.restore_last_run()
+    assert ctl.last_check_str() == "Last check: never"
 
 
 def test_alerts_str():

@@ -26,6 +26,7 @@ import logging
 import random
 import time
 from collections import Counter
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -94,6 +95,20 @@ class IterationStats:
         for key in ("gate_skipped", "scrapes_failed", "listings_filtered"):
             d[key] = dict(sorted(d[key].items()))
         return d
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> IterationStats:
+        """Rebuild an iteration's stats from ``as_dict()`` output, as the heartbeat
+        file stores it. Unknown keys are ignored and missing keys keep their
+        defaults, so a file written by another version still loads.
+        """
+
+        known = {f.name for f in dataclasses.fields(cls)}
+        kwargs = {key: value for key, value in data.items() if key in known}
+        for key in ("gate_skipped", "scrapes_failed", "listings_filtered"):
+            if key in kwargs:
+                kwargs[key] = Counter(kwargs[key])
+        return cls(**kwargs)
 
     @staticmethod
     def _fmt(counter: Counter) -> str:

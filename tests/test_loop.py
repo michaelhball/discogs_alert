@@ -766,6 +766,20 @@ async def test_process_release_sends_multi_line_titles_on_one_line(tmp_path: Pat
     assert alerter.calls[0][0] == "Now For Sale: Artist Injected: header"
 
 
+def test_iteration_stats_round_trips_through_its_dict():
+    stats = da_loop.IterationStats(wantlist_size=40, scrapes_attempted=4, scrapes_ok=3, rate_limit_skipped=36)
+    stats.scrapes_failed["http_429"] += 1
+    stats.gate_skipped["no_listings"] += 2
+    restored = da_loop.IterationStats.from_dict(json.loads(json.dumps(stats.as_dict())))
+    assert restored == stats
+    assert restored.scrapes_failed["http_403"] == 0  # a Counter again, not a plain dict
+
+
+def test_iteration_stats_from_dict_tolerates_other_versions():
+    restored = da_loop.IterationStats.from_dict({"scrapes_attempted": 2, "a_key_from_a_newer_version": 1})
+    assert restored.scrapes_attempted == 2 and restored.scrapes_ok == 0
+
+
 def test_iteration_stats_problem():
     assert da_loop.IterationStats(scrapes_attempted=2, scrapes_ok=1).problem() is None
     assert da_loop.IterationStats().problem() is None
