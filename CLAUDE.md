@@ -140,6 +140,8 @@ PR: squash-merge when CI passes. Update by hand with `uv lock --upgrade`.
     `impersonate="chrome124"` for TLS fingerprinting. The async loop caps
     parallelism via `asyncio.Semaphore(max_concurrency=6)`. The cheap
     `/marketplace/stats/{id}` gate skips the full scrape when nothing's listed.
+    One HTTP 429 from a marketplace page stops the iteration's remaining
+    requests; the next iteration tries again.
   - Pushbullet — silently 401s when the account is dormant; open the app
     monthly. Telegram dedup historically broken; SQLite `AlertStore` fixed it.
 - **Don't run the loop against live APIs while iterating.** Unit tests use

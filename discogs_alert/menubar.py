@@ -200,7 +200,7 @@ class MenubarController:
         da_outage.check_for_config(self.cfg, stats, self._outage_alerter())
         with self._lock:
             self.last_check_at = datetime.now()
-            self.last_error = stats.problem()
+            self.last_error = stats.problem() or stats.shortfall()
             try:
                 with da_state.AlertStore(self.cfg.runtime.state_path) as store:
                     s = store.stats()

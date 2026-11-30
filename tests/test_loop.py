@@ -5,6 +5,7 @@ Everything in `loop.py` is async now, so these tests are async too —
 pytest-asyncio runs them in `auto` mode (configured in pyproject).
 """
 
+import asyncio
 import json
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
@@ -643,6 +644,99 @@ async def test_loop_warns_when_a_small_wantlist_has_every_scrape_blocked(
 
     assert stats.scrapes_attempted == 1 and stats.scrapes_ok == 0
     assert "all 1 marketplace scrapes failed" in caplog.text
+
+
+class RateLimitedAfterAnonClient:
+    """Stand-in for `AnonClient`: the first `ok_calls` fetches return no listings, and
+    Discogs answers every later fetch with HTTP 429 (too many requests).
+    """
+
+    def __init__(self, ok_calls: int):
+        self.ok_calls = ok_calls
+        self.calls = 0
+        self.aclose = AsyncMock()
+
+    async def get_marketplace_listings(self, release_id: int):
+        self.calls += 1
+        call = self.calls
+        await asyncio.sleep(0)  # let the other in-progress releases run, as a real request does
+        if call > self.ok_calls:
+            raise da_client.MarketplaceFetchError(release_id, 429)
+        return []
+
+
+class CountingUserTokenClient(FakeUserTokenClient):
+    """Counts the stats lookups, each of which is one Discogs API request."""
+
+    def __init__(self):
+        super().__init__(stats=False)
+        self.stats_calls = 0
+
+    async def get_release_stats(self, _release_id: int):
+        self.stats_calls += 1
+        return False
+
+
+async def _loop_over_wantlist(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, releases: int, anon, api):
+    wl = tmp_path / "wl.json"
+    wl.write_text(json.dumps([{"id": i, "display_title": f"Release {i}"} for i in range(1, releases + 1)]))
+    monkeypatch.setattr(da_client, "AnonClient", lambda *_a, **_kw: anon)
+    monkeypatch.setattr(da_client, "UserTokenClient", lambda *_a, **_kw: api)
+    return await da_loop.loop(
+        discogs_token="X",
+        list_id=None,
+        wantlist_path=str(wl),
+        user_agent="UA",
+        country="Germany",
+        currency="EUR",
+        seller_filters=da_entities.SellerFilters(),
+        record_filters=da_entities.RecordFilters(),
+        country_whitelist=set(),
+        country_blacklist=set(),
+        alerter_type=AlerterType.PUSHBULLET,
+        alerter_kwargs={"pushbullet_token": "T"},
+        state_path=tmp_path / "state.db",
+        max_concurrency=2,
+    )
+
+
+async def test_loop_stops_marketplace_requests_after_a_429(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+):
+    anon, api = RateLimitedAfterAnonClient(ok_calls=3), CountingUserTokenClient()
+    with caplog.at_level("INFO"):
+        stats = await _loop_over_wantlist(tmp_path, monkeypatch, releases=40, anon=anon, api=api)
+
+    # Two releases are in progress at a time, so at most one more fetch follows the first 429.
+    assert 4 <= anon.calls <= 5
+    assert stats.scrapes_attempted == anon.calls and stats.scrapes_ok == 3
+    assert stats.rate_limit_skipped == 40 - anon.calls
+    # A skipped release costs no Discogs API request either.
+    assert api.stats_calls == anon.calls
+
+    assert stats.problem() is None  # three releases were checked, so this is not an outage
+    assert stats.shortfall() == (
+        f"Discogs rate-limited marketplace requests (HTTP 429): {stats.rate_limit_skipped} of 40 releases not checked"
+    )
+    assert f"{stats.rate_limit_skipped} of 40 releases were NOT checked" in caplog.text
+    assert f"rate limited, {stats.rate_limit_skipped} releases not checked" in stats.summary()
+
+
+async def test_loop_reports_a_rate_limit_that_let_no_release_through(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    anon = RateLimitedAfterAnonClient(ok_calls=0)
+    stats = await _loop_over_wantlist(tmp_path, monkeypatch, releases=40, anon=anon, api=CountingUserTokenClient())
+
+    assert anon.calls <= 2 and stats.scrapes_ok == 0
+    assert stats.problem() == "Discogs is rate-limiting marketplace requests (HTTP 429), so no listings were checked"
+
+
+async def test_loop_keeps_scraping_after_failures_other_than_429(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    stats = await _loop_over_wantlist(
+        tmp_path, monkeypatch, releases=10, anon=Failing403AnonClient(), api=CountingUserTokenClient()
+    )
+
+    assert stats.scrapes_attempted == 10 and stats.rate_limit_skipped == 0
+    assert stats.shortfall() is None
 
 
 async def test_load_wantlist_reads_utf8_regardless_of_the_locale(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
