@@ -53,6 +53,9 @@ APP_NAME = "discogs alert"
 # rumps creates `~/Library/Application Support/<name>` from the name it is given and shows the name
 # nowhere else, so the folder keeps the package name.
 _RUMPS_NAME = "discogs_alert"
+
+# Title of the menu item that quits the app.
+QUIT_TITLE = f"Quit {APP_NAME}"
 # The menu-bar icon: a template image, which macOS recolours for light and dark menu bars.
 # `make icons` renders it from `macos/MenuBarIcon.svg`. The path starts at the package, not at this
 # file: py2app copies this module out of the package to run it as the main script of the .app.
@@ -296,8 +299,14 @@ class MenubarApp:  # pragma: no cover — wired up to AppKit at runtime, not uni
     def __init__(self, cfg: da_config.Config):
         _require_rumps()
         self.controller = MenubarController(cfg)
+        # `quit_button=None`: rumps adds its own quit item once, at launch, and the refresh below
+        # clears the whole menu, so `_menu_items` supplies the quit item on every rebuild.
         self.app = rumps.App(
-            _RUMPS_NAME, title=self.controller.status_title(), icon=str(MENU_BAR_ICON), template=True
+            _RUMPS_NAME,
+            title=self.controller.status_title(),
+            icon=str(MENU_BAR_ICON),
+            template=True,
+            quit_button=None,
         )
         self.app.menu = self._menu_items()
         # Refresh the menu titles every few seconds so stats stay current.
@@ -321,6 +330,8 @@ class MenubarApp:  # pragma: no cover — wired up to AppKit at runtime, not uni
             None,
             rumps.MenuItem("Open config file…", callback=self._on_open_config),
             rumps.MenuItem("Reveal state DB…", callback=self._on_reveal_state),
+            None,
+            rumps.MenuItem(QUIT_TITLE, callback=rumps.quit_application),
         ]
         return items
 
@@ -430,7 +441,7 @@ def _run_first_launch_app(config_path: Path, exc) -> None:  # pragma: no cover
     _require_rumps()
     logger.warning("Config not loadable, entering first-launch mode: %s", exc)
 
-    app = rumps.App(_RUMPS_NAME, title="⚙️", icon=str(MENU_BAR_ICON), template=True)
+    app = rumps.App(_RUMPS_NAME, title="⚙️", icon=str(MENU_BAR_ICON), template=True, quit_button=QUIT_TITLE)
     app.menu = [
         rumps.MenuItem(f"Configure: {config_path}", key=""),
         None,
