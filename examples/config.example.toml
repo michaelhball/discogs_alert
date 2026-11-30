@@ -20,7 +20,11 @@ country = "Germany"
 # are converted via Frankfurter (https://frankfurter.dev).
 currency = "EUR"
 
-# How many times per hour to query the marketplace. 60 = once a minute.
+# How many times per hour to query the marketplace. 60 = a new check starts
+# one minute after the previous check ends. With the stats gate on, a check
+# spends one Discogs API request per release, and the app keeps to 48 API
+# requests a minute (Discogs allows 60), so one check of a 300-release
+# wantlist takes about six minutes.
 frequency = 60
 
 # Optional: the User-Agent sent with every Discogs request. The default names

@@ -296,7 +296,7 @@ Every line carries a timestamp, level, and the id of the loop iteration it belon
 Every iteration ends with one summary line that accounts for every release and listing it touched — grep for `iteration finished`:
 
 ```
-2026-09-07 05:41:02 INFO    [3f9a1c2e] discogs_alert.loop: iteration finished in 22.1s (ok); 344 releases; gate skipped 290 (no_listings=280, above_threshold=10); scraped 54 (ok=40, http_403=14); listings 612, filtered 608 (conditions=500, already_alerted=58, price=30, unavailable=20); alerts sent 4, failed 0; api rate limit 52/60 remaining
+2026-09-07 05:41:02 INFO    [3f9a1c2e] discogs_alert.loop: iteration finished in 434.2s (ok); 344 releases; gate skipped 290 (no_listings=280, above_threshold=10); scraped 54 (ok=40, http_403=14); listings 612, filtered 608 (conditions=500, already_alerted=58, price=30, unavailable=20); alerts sent 4, failed 0; api rate limit 12/60 remaining
 ```
 
 If a large share of scrapes come back `403`, a WARNING names it for what it is (Cloudflare bot detection on your IP — common on VPN exits) and reminds you those releases were *not* checked. A failed wantlist fetch (bad token, rate limit, outage) is one `ERROR` line, not a traceback. Per-listing decisions (why each listing was or wasn't alerted) are at DEBUG, so `--verbose` shows the full story. Per-request HTTP chatter from `httpx` / `curl_cffi` is hidden unless you pass `--verbose`. `--log-format json` (or `runtime.log_format = "json"`) switches to one JSON object per line with the same fields plus any structured extras.
@@ -308,8 +308,8 @@ After every iteration the CLI (and the menu-bar app) writes `last_run.json` next
 ```
 $ discogs_alert --status
 discogs_alert 0.1.2 — HEALTHY
-last run:     2026-09-07T05:41:02+00:00 (4m 12s ago), took 22.1s, alerter NTFY
-summary:      iteration finished in 22.1s (ok); 344 releases; gate skipped 290 (…); alerts sent 4, failed 0; api rate limit 52/60 remaining
+last run:     2026-09-07T05:41:02+00:00 (4m 12s ago), took 434.2s, alerter NTFY
+summary:      iteration finished in 434.2s (ok); 344 releases; gate skipped 290 (…); alerts sent 4, failed 0; api rate limit 12/60 remaining
 alerts sent:  4 in 24h, 11 in 7d, 663 total
 heartbeat:    /Users/me/.discogs_alert/last_run.json
 ```

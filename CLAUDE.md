@@ -132,8 +132,10 @@ PR: squash-merge when CI passes. Update by hand with `uv lock --upgrade`.
 
 - **Rate limits matter.** Patterns the user has been bitten by:
   - Discogs API (60/min for the user token) — `client.UserTokenClient` tracks
-    `X-Discogs-Ratelimit-Remaining`. `RateLimitGuard` sleeps proactively and
-    cooperatively (async lock).
+    `X-Discogs-Ratelimit-Remaining`. `RateLimitGuard` lets one API request start
+    every 1.25 s (48 a minute), because a check sends one stats request per
+    release and all of them wait at once; it also sleeps a full minute when
+    the header reports the allowance nearly spent.
   - Discogs marketplace (Cloudflare) — `AnonClient` uses `curl_cffi` with
     `impersonate="chrome124"` for TLS fingerprinting. The async loop caps
     parallelism via `asyncio.Semaphore(max_concurrency=6)`. The cheap
