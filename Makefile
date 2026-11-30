@@ -11,6 +11,7 @@
 #     make dmg      # build dist/discogs_alert-X.Y.Z.dmg (the user-facing artifact)
 #     make sign     # sign $(DMG) with the private EdDSA key
 #     make appcast  # append a release entry to docs/appcast.xml
+#     make icons    # render the app icon and the menu-bar icon from macos/*.svg
 #     make clean    # nuke build/ and dist/
 #
 # See docs/release.md for the end-to-end release recipe.
@@ -49,7 +50,7 @@ SPARKLE_ACCOUNT := discogs_alert
 RELEASE_DIR := $(HOME)/.discogs_alert_release
 PUB_KEY := $(RELEASE_DIR)/eddsa_pub.key
 
-.PHONY: all app dmg sparkle keys export-key sign appcast secrets clean clean-build clean-venv clean-vendor
+.PHONY: all app dmg icons sparkle keys export-key sign appcast secrets clean clean-build clean-venv clean-vendor
 
 all: dmg
 
@@ -170,6 +171,24 @@ clean-venv:
 
 clean-vendor:
 	rm -rf $(VENDOR)
+
+# ---- Icons -----------------------------------------------------------------
+#
+# The app icon and the menu-bar icon are drawn in macos/AppIcon.svg and
+# macos/MenuBarIcon.svg. This target renders the two files the app uses. Both are
+# committed, so `make app` needs neither tool. Run it after editing an SVG. It needs
+# `rsvg-convert` (`brew install librsvg`) and `iconutil`, which ships with macOS.
+ICONSET := build/AppIcon.iconset
+
+icons:
+	@rm -rf $(ICONSET) && mkdir -p $(ICONSET)
+	@for size in 16 32 128 256 512; do \
+		rsvg-convert -w $$size -h $$size macos/AppIcon.svg -o $(ICONSET)/icon_$${size}x$${size}.png; \
+		rsvg-convert -w $$((size * 2)) -h $$((size * 2)) macos/AppIcon.svg -o $(ICONSET)/icon_$${size}x$${size}@2x.png; \
+	done
+	iconutil -c icns $(ICONSET) -o macos/AppIcon.icns
+	rsvg-convert -f pdf macos/MenuBarIcon.svg -o discogs_alert/resources/MenuBarIcon.pdf
+	@rm -rf $(ICONSET)
 
 # ---- CI release secrets ----------------------------------------------------
 #

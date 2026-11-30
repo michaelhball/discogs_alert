@@ -136,6 +136,9 @@ OPTIONS = {
     # frameworks of python.org's Python, whose static stub libraries `codesign` cannot sign.
     "excludes": ["tkinter", "_tkinter"],
 
+    # The app icon. `make icons` renders it from `macos/AppIcon.svg`.
+    "iconfile": "macos/AppIcon.icns",
+
     "plist": PLIST,
 }
 

@@ -27,6 +27,7 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
+import discogs_alert
 from discogs_alert import (
     _sparkle,
     alert as da_alert,
@@ -52,6 +53,10 @@ APP_NAME = "discogs alert"
 # rumps creates `~/Library/Application Support/<name>` from the name it is given and shows the name
 # nowhere else, so the folder keeps the package name.
 _RUMPS_NAME = "discogs_alert"
+# The menu-bar icon: a template image, which macOS recolours for light and dark menu bars.
+# `make icons` renders it from `macos/MenuBarIcon.svg`. The path starts at the package, not at this
+# file: py2app copies this module out of the package to run it as the main script of the .app.
+MENU_BAR_ICON = Path(discogs_alert.__file__).parent / "resources" / "MenuBarIcon.pdf"
 
 
 # rumps is a hard requirement for actually running the app, but we want
@@ -90,14 +95,10 @@ class MenubarController:
 
     # ---- status formatting --------------------------------------------
 
-    def status_title(self) -> str:
-        """One-line summary used as the menu-bar title."""
+    def status_title(self) -> str | None:
+        """The text shown beside the menu-bar icon: a warning sign after a failed check, otherwise none."""
 
-        if self.last_error is not None:
-            return "🎵 ⚠️"
-        if self.last_check_at is None:
-            return "🎵"
-        return "🎵"
+        return None if self.last_error is None else "⚠️"
 
     def last_check_str(self) -> str:
         if self.last_check_at is None:
@@ -295,7 +296,9 @@ class MenubarApp:  # pragma: no cover — wired up to AppKit at runtime, not uni
     def __init__(self, cfg: da_config.Config):
         _require_rumps()
         self.controller = MenubarController(cfg)
-        self.app = rumps.App(_RUMPS_NAME, title=self.controller.status_title())
+        self.app = rumps.App(
+            _RUMPS_NAME, title=self.controller.status_title(), icon=str(MENU_BAR_ICON), template=True
+        )
         self.app.menu = self._menu_items()
         # Refresh the menu titles every few seconds so stats stay current.
         rumps.Timer(self._refresh_menu, interval=5).start()
@@ -427,7 +430,7 @@ def _run_first_launch_app(config_path: Path, exc) -> None:  # pragma: no cover
     _require_rumps()
     logger.warning("Config not loadable, entering first-launch mode: %s", exc)
 
-    app = rumps.App(_RUMPS_NAME, title="🎵 ⚙️")
+    app = rumps.App(_RUMPS_NAME, title="⚙️", icon=str(MENU_BAR_ICON), template=True)
     app.menu = [
         rumps.MenuItem(f"Configure: {config_path}", key=""),
         None,

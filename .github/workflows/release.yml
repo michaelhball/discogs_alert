@@ -206,6 +206,9 @@ jobs:
             exit 1
           fi
           test -d "dist/discogs alert.app/Contents/Frameworks/Sparkle.framework"
+          # The app icon, and the menu-bar icon the app loads at launch.
+          test -f "dist/discogs alert.app/Contents/Resources/AppIcon.icns"
+          test -n "$(find "dist/discogs alert.app/Contents/Resources" -name MenuBarIcon.pdf)"
 
       - name: Build .dmg
         run: make dmg
