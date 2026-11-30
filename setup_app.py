@@ -5,11 +5,11 @@ for everything else) because py2app reads its config from ``setup.py``-
 style ``setup(...)`` calls. We name it ``setup_app.py`` to avoid clashing
 with the regular package metadata in ``pyproject.toml``.
 
-To build a standalone ``discogs_alert.app``::
+To build the standalone ``discogs alert.app``::
 
     make app
 
-The output lives in ``dist/discogs_alert.app``. Drag it to ``/Applications``
+The output lives in ``dist/discogs alert.app``. Drag it to ``/Applications``
 or run it directly. ``LSUIElement = True`` means it shows in the menu bar
 only — no dock icon.
 
@@ -19,7 +19,7 @@ curl_cffi ships C extensions; py2app needs to be told about them via
 ``packages``. If the resulting ``.app`` crashes on launch with a missing
 ``_curl_cffi`` import, double-check that ``curl_cffi`` is in ``packages``
 below — and consider running ``otool -L
-dist/discogs_alert.app/Contents/Frameworks/...`` to see whether the
+"dist/discogs alert.app/Contents/Frameworks/..."`` to see whether the
 ``libcurl-impersonate-chrome`` dylibs were bundled.
 """
 
@@ -82,9 +82,11 @@ DATA_FILES = [
     # user can find a template without poking around in the repo.
     ("examples", ["examples/config.example.toml"]),
 ]
+# py2app names the bundle and its executable after `CFBundleName`.
+APP_NAME = "discogs alert"
 PLIST = {
-    "CFBundleName": "discogs_alert",
-    "CFBundleDisplayName": "discogs_alert",
+    "CFBundleName": APP_NAME,
+    "CFBundleDisplayName": APP_NAME,
     "CFBundleIdentifier": "com.discogsalert.menubar",
     # Sparkle compares these with the appcast to decide whether an update is newer.
     "CFBundleShortVersionString": VERSION,
