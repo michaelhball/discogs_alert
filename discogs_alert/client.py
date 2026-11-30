@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Mapping
 
 import httpx
 from curl_cffi.requests import AsyncSession as CurlAsyncSession
@@ -60,8 +61,9 @@ class DiscogsApiError(Exception):
 class MarketplaceFetchError(Exception):
     """A marketplace page fetch (``www.discogs.com/sell/release/…``) failed.
 
-    ``status`` is the HTTP status (403 = Cloudflare bot detection, 5xx = Discogs
-    trouble) or ``None`` for a transport error, in which case ``reason`` says why.
+    ``status`` is the HTTP status (403 = Cloudflare bot detection, 429 = too many
+    requests, 5xx = Discogs trouble) or ``None`` for a transport error. ``reason``
+    says why: the transport error, or what the refusing response's headers say.
     """
 
     def __init__(self, release_id: int, status: int | None = None, reason: str = "") -> None:
@@ -70,7 +72,11 @@ class MarketplaceFetchError(Exception):
         self.reason = reason
         super().__init__(
             f"marketplace fetch for release {release_id} failed: "
-            + (f"HTTP {status}" if status is not None else f"transport error ({reason})")
+            + (
+                f"transport error ({reason})"
+                if status is None
+                else f"HTTP {status}" + (f" ({reason})" if reason else "")
+            )
         )
 
     @property
@@ -78,6 +84,18 @@ class MarketplaceFetchError(Exception):
         """Bucket label for summaries: ``http_403``, ``http_502``, ``transport``."""
 
         return f"http_{self.status}" if self.status is not None else "transport"
+
+
+# Headers of a refused marketplace request that say why it was refused and for how long:
+# `Retry-After` is the wait a rate limit asks for, `cf-mitigated` names Cloudflare's measure
+# (for example "challenge").
+REFUSAL_HEADERS = ("retry-after", "cf-mitigated")
+
+
+def refusal_reason(headers: Mapping[str, str | None]) -> str:
+    """What a refusing response says about itself, as ``name: value`` pairs, or ``""``."""
+
+    return ", ".join(f"{name}: {value}" for name in REFUSAL_HEADERS if (value := headers.get(name)))
 
 
 class UserTokenClient:
@@ -222,5 +240,5 @@ class AnonClient:
             extra={"release_id": release_id, "status": resp.status_code},
         )
         if resp.status_code != 200:
-            raise MarketplaceFetchError(release_id, resp.status_code)
+            raise MarketplaceFetchError(release_id, resp.status_code, refusal_reason(resp.headers))
         return da_scrape.scrape_listings_from_marketplace(resp.text, release_id)
