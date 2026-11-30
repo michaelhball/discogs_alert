@@ -1,7 +1,7 @@
 """macOS menu-bar app for ``discogs_alert``.
 
 Wraps the async loop in a ``rumps.App`` shell, so the user can see status,
-trigger a one-shot check, and open their config / state files from a menu
+trigger a one-shot check, and open their config file from a menu
 in the system status bar instead of a terminal.
 
 This module is **macOS-only** because ``rumps`` imports AppKit. It's
@@ -56,6 +56,10 @@ _RUMPS_NAME = "discogs_alert"
 
 # Title of the menu item that quits the app.
 QUIT_TITLE = f"Quit {APP_NAME}"
+
+# Title of the menu item that checks the marketplace at once. It names Discogs so that it cannot
+# be mistaken for "Check for updates…", which looks for a new version of the app.
+CHECK_NOW_TITLE = "Check Discogs now"
 
 # Greyed-out menu line that names the running version.
 VERSION_TITLE = f"Version {discogs_alert.__version__}"
@@ -215,7 +219,7 @@ class MenubarController:
         Two ways out of the inter-iteration sleep:
         1. The interval expires (normal cadence).
         2. ``self._tick_event`` fires — set via ``check_now()`` from the
-           AppKit thread when the user clicks "Check now".
+           AppKit thread when the user clicks "Check Discogs now".
         """
 
         interval_seconds = max(1, int(3600 / self.cfg.frequency))
@@ -235,7 +239,7 @@ class MenubarController:
                     with self._lock:
                         self.last_error = repr(exc)
                 # Sleep until either the interval expires or someone sets
-                # the tick event from another thread (e.g. "Check now").
+                # the tick event from another thread (e.g. "Check Discogs now").
                 try:
                     await asyncio.wait_for(self._tick_event.wait(), timeout=interval_seconds)
                 except TimeoutError:
@@ -328,13 +332,13 @@ class MenubarApp:  # pragma: no cover — wired up to AppKit at runtime, not uni
             items.append(rumps.MenuItem(err, key=""))
         items += [
             None,
-            rumps.MenuItem("Check now", callback=self._on_check_now),
-            rumps.MenuItem("Check for updates…", callback=self._on_check_for_updates),
+            rumps.MenuItem(CHECK_NOW_TITLE, callback=self._on_check_now),
             None,
             rumps.MenuItem("Open config file…", callback=self._on_open_config),
-            rumps.MenuItem("Reveal state DB…", callback=self._on_reveal_state),
             None,
+            # The version sits beside the update check, and both sit away from the marketplace check.
             rumps.MenuItem(VERSION_TITLE, key=""),
+            rumps.MenuItem("Check for updates…", callback=self._on_check_for_updates),
             rumps.MenuItem(QUIT_TITLE, callback=rumps.quit_application),
         ]
         return items
@@ -357,7 +361,7 @@ class MenubarApp:  # pragma: no cover — wired up to AppKit at runtime, not uni
 
     def _on_check_now(self, _sender):
         if self.controller.check_now():
-            rumps.notification(APP_NAME, "", "Checking now…")
+            rumps.notification(APP_NAME, "", "Checking Discogs now…")
         else:
             # Worker thread hasn't started its asyncio loop yet — happens
             # only in the brief window between app launch and the first
@@ -370,15 +374,6 @@ class MenubarApp:  # pragma: no cover — wired up to AppKit at runtime, not uni
             rumps.notification(APP_NAME, "Config file not found", str(path))
             return
         _open_path(path)
-
-    def _on_reveal_state(self, _sender):
-        path = (
-            Path(self.controller.cfg.runtime.state_path)
-            if self.controller.cfg.runtime.state_path
-            else da_state.DEFAULT_STATE_PATH
-        )
-        if path.exists():
-            _open_path(path.parent)
 
     def run(self) -> None:
         self.controller.start()
