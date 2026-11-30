@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -241,6 +242,53 @@ def test_open_path_uses_the_macos_open_command(monkeypatch: pytest.MonkeyPatch, 
     monkeypatch.setattr(da_menubar.subprocess, "run", lambda args, check: calls.append((args, check)))
     da_menubar._open_path(tmp_path)
     assert calls == [(["/usr/bin/open", str(tmp_path)], False)]
+
+
+class _FakeMenu(list):
+    """Stands in for the rumps menu: `clear` empties it and `add` appends one item."""
+
+    add = list.append
+
+
+class _FakeRumpsApp:
+    def __init__(self, name, **kwargs):
+        self.kwargs = kwargs
+        self.title = kwargs.get("title")
+        self._menu = _FakeMenu()
+
+    @property
+    def menu(self):
+        return self._menu
+
+    @menu.setter
+    def menu(self, items):
+        self._menu = _FakeMenu(items)
+
+
+def _fake_rumps() -> SimpleNamespace:
+    return SimpleNamespace(
+        App=_FakeRumpsApp,
+        MenuItem=lambda title, callback=None, key=None: SimpleNamespace(title=title, callback=callback),
+        Timer=lambda callback, interval: SimpleNamespace(start=lambda: None),
+        quit_application=lambda sender=None: None,
+    )
+
+
+def test_menu_keeps_its_quit_item_after_a_refresh(monkeypatch: pytest.MonkeyPatch):
+    # rumps adds its own quit item only once, at launch, and every refresh clears the whole menu.
+    fake = _fake_rumps()
+    monkeypatch.setattr(da_menubar, "rumps", fake)
+    app = da_menubar.MenubarApp(_minimal_config())
+
+    for _ in range(2):
+        app._refresh_menu(None)
+        quit_items = [item for item in app.app.menu if item is not None and item.title == "Quit discogs alert"]
+        assert len(quit_items) == 1
+        assert quit_items[0] is app.app.menu[-1]
+        assert quit_items[0].callback is fake.quit_application
+
+    # The app supplies the only quit item, so rumps must not add a second one at launch.
+    assert app.app.kwargs["quit_button"] is None
 
 
 def test_bundle_and_notifications_share_one_app_name():
