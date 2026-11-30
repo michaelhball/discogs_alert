@@ -268,6 +268,8 @@ jobs:
           TOML
           chmod 600 "$work/config.toml"
           export DA_CONFIG_PATH="$work/config.toml"
+          # The app starts paused. Store the choice "Start checking" makes, so the app checks at launch.
+          .build-venv/bin/python -c 'import sys; from discogs_alert import menubar, state; state.AlertStore(sys.argv[1]).set_meta(menubar.CHECKING_KEY, "1")' "$work/state.db"
           # Nothing listens on port 9, so every request fails before it leaves the runner.
           export HTTP_PROXY=http://127.0.0.1:9 HTTPS_PROXY=http://127.0.0.1:9 ALL_PROXY=http://127.0.0.1:9
           export http_proxy="$HTTP_PROXY" https_proxy="$HTTP_PROXY" all_proxy="$HTTP_PROXY"
