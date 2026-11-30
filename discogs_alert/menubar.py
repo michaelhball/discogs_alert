@@ -113,13 +113,55 @@ class MenubarController:
     def last_check_str(self) -> str:
         if self.last_check_at is None:
             return "Last check: never"
-        return f"Last check: {self.last_check_at.strftime('%H:%M:%S')}"
+        if self.last_check_at.date() == datetime.now().date():
+            return f"Last check: {self.last_check_at.strftime('%H:%M:%S')}"
+        # A check restored from an earlier day needs its date to be readable.
+        return f"Last check: {self.last_check_at.day} {self.last_check_at.strftime('%b %H:%M')}"
 
     def alerts_str(self) -> str:
         return f"Alerts (24h): {self.last_alerts_24h} / total: {self.last_alerts_total}"
 
     def error_str(self) -> str | None:
         return None if self.last_error is None else f"⚠️ {self.last_error}"
+
+    # ---- status from earlier runs ---------------------------------------
+
+    def restore_last_run(self) -> None:
+        """Fill the status lines from what earlier runs left on disk: the
+        heartbeat file gives the time and the result of the last check, and the
+        alert store gives the alert counts. The menu otherwise says "never" and
+        "0" from launch until the first check ends, which takes minutes on a
+        large wantlist. Never raises: a damaged file must not stop the app.
+        """
+
+        try:
+            heartbeat = da_heartbeat.read_heartbeat(da_heartbeat.path_for_config(self.cfg))
+            if heartbeat is not None:
+                stats = da_loop.IterationStats.from_dict(heartbeat.get("iteration") or {})
+                checked_at = datetime.fromtimestamp(float(heartbeat["written_at_ts"]))
+                problem = stats.problem() or stats.shortfall()
+                with self._lock:
+                    self.last_check_at = checked_at
+                    self.last_error = problem
+        except Exception:
+            logger.warning("could not restore the last check from the heartbeat file", exc_info=True)
+        self._read_alert_counts()
+
+    def _read_alert_counts(self) -> None:
+        """Read the alert counts from the alert store, if an earlier run made one."""
+
+        path = Path(self.cfg.runtime.state_path) if self.cfg.runtime.state_path else da_state.DEFAULT_STATE_PATH
+        if not path.exists():
+            return
+        try:
+            with da_state.AlertStore(path) as store:
+                counts = store.stats()
+        except Exception:
+            logger.exception("failed to read alert store stats")
+            return
+        with self._lock:
+            self.last_alerts_24h = counts["last_24h"]
+            self.last_alerts_total = counts["total"]
 
     # ---- loop integration ---------------------------------------------
 
@@ -205,13 +247,7 @@ class MenubarController:
         with self._lock:
             self.last_check_at = datetime.now()
             self.last_error = stats.problem() or stats.shortfall()
-            try:
-                with da_state.AlertStore(self.cfg.runtime.state_path) as store:
-                    s = store.stats()
-                self.last_alerts_24h = s["last_24h"]
-                self.last_alerts_total = s["total"]
-            except Exception:
-                logger.exception("failed to read alert store stats")
+        self._read_alert_counts()
 
     async def _loop_forever(self) -> None:  # pragma: no cover — runs in the worker thread, needs network
         """The async main loop the worker thread runs.
@@ -306,6 +342,7 @@ class MenubarApp:  # pragma: no cover — wired up to AppKit at runtime, not uni
     def __init__(self, cfg: da_config.Config):
         _require_rumps()
         self.controller = MenubarController(cfg)
+        self.controller.restore_last_run()
         # `quit_button=None`: rumps adds its own quit item once, at launch, and the refresh below
         # clears the whole menu, so `_menu_items` supplies the quit item on every rebuild.
         self.app = rumps.App(
