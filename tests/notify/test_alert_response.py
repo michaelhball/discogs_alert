@@ -64,6 +64,14 @@ def test_429_logs_at_warning_with_retry_after(caplog: pytest.LogCaptureFixture):
     assert "120" in rec.getMessage()
 
 
+def test_returns_the_wait_only_for_a_rate_limit():
+    assert log_alerter_failure("ntfy", 429, b"quota", {"Retry-After": "44537"}) == 44537
+    assert log_alerter_failure("ntfy", 429, b"slow", {}) == 300  # the default wait
+    assert log_alerter_failure("ntfy", 429, b"slow", {"Retry-After": "-1"}) == 300
+    assert log_alerter_failure("ntfy", 401, b"dead", {}) is None
+    assert log_alerter_failure("ntfy", 503, b"ouch", {}) is None
+
+
 def test_429_without_retry_after_still_logs_warning(caplog: pytest.LogCaptureFixture):
     with caplog.at_level(logging.WARNING, logger="discogs_alert.alert._response"):
         log_alerter_failure("Pushbullet", 429, b"slow", {})

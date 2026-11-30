@@ -122,6 +122,8 @@ class MenubarController:
         self.last_alerts_24h: int = 0
         self.last_alerts_total: int = 0
         self.last_error: str | None = None
+        # Not an error: why alerts are on hold although the checks work, or None.
+        self.last_notice: str | None = None
 
     # ---- status formatting --------------------------------------------
 
@@ -180,6 +182,7 @@ class MenubarController:
                 with self._lock:
                     self.last_check_at = checked_at
                     self.last_error = problem
+                    self.last_notice = stats.alert_hold()
         except Exception:
             logger.warning("could not restore the last check from the heartbeat file", exc_info=True)
         self._read_alert_counts()
@@ -311,6 +314,7 @@ class MenubarController:
         with self._lock:
             self.last_check_at = datetime.now()
             self.last_error = stats.problem() or stats.shortfall()
+            self.last_notice = stats.alert_hold()
         self._read_alert_counts()
 
     async def _loop_forever(self) -> None:
@@ -503,6 +507,8 @@ class MenubarApp:  # pragma: no cover — wired up to AppKit at runtime, not uni
         ]
         if (err := self.controller.error_str()) is not None:
             items.append(rumps.MenuItem(err, key=""))
+        if (notice := self.controller.last_notice) is not None:
+            items.append(rumps.MenuItem(notice, key=""))
         items += [
             None,
             rumps.MenuItem(CHECK_NOW_TITLE, callback=self._on_check_now),

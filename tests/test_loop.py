@@ -15,7 +15,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from discogs_alert import client as da_client, entities as da_entities, loop as da_loop, state as da_state
-from discogs_alert.alert import AlerterType
+from discogs_alert.alert import AlerterType, base as da_alert_base
 
 
 class FakeAnonClient:
@@ -680,7 +680,9 @@ class CountingUserTokenClient(FakeUserTokenClient):
         return False
 
 
-async def _loop_over_wantlist(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, releases: int, anon, api):
+async def _loop_over_wantlist(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, releases: int, anon, api, alerter=None):
+    if alerter is not None:
+        monkeypatch.setattr(da_loop, "get_alerter", lambda *_a, **_kw: alerter)
     wl = tmp_path / "wl.json"
     wl.write_text(json.dumps([{"id": i, "display_title": f"Release {i}"} for i in range(1, releases + 1)]))
     monkeypatch.setattr(da_client, "AnonClient", lambda *_a, **_kw: anon)
@@ -800,6 +802,102 @@ async def test_loop_keeps_scraping_after_failures_other_than_429(tmp_path: Path,
 
     assert stats.scrapes_attempted == 10 and stats.rate_limit_skipped == 0
     assert stats.shortfall() is None
+
+
+class TwoListingsAnonClient:
+    """Stand-in for `AnonClient`: every release has two listings that match the filters."""
+
+    def __init__(self):
+        self.aclose = AsyncMock()
+
+    async def get_marketplace_listings(self, release_id: int):
+        return [_listing(release_id * 10 + 1, 50), _listing(release_id * 10 + 2, 60)]
+
+
+class QuotaAlerter(da_alert_base.Alerter):
+    """Stand-in for an alert service with a message quota: it accepts `quota` messages, then
+    refuses each further one as one too many and names the seconds until it accepts again.
+    """
+
+    def __init__(self, quota: int, wait: float):
+        self.quota = quota
+        self.wait = wait
+        self.accepted: list[str] = []
+        self.refused = 0
+
+    def send_alert(self, message_title: str, message_body: str) -> bool:
+        if len(self.accepted) >= self.quota:
+            self.refused += 1
+            self.rate_limit_wait = self.wait
+            return False
+        self.accepted.append(message_body)
+        self.rate_limit_wait = None
+        return True
+
+
+async def test_loop_holds_alerts_after_the_alert_service_refuses_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    # ntfy.sh refused 21 messages in one real check: every waiting listing was sent again
+    # although the first refusal said the daily quota was used up for another twelve hours.
+    alerter = QuotaAlerter(quota=3, wait=44537)
+    before = time.time()
+    stats = await _loop_over_wantlist(
+        tmp_path, monkeypatch, releases=5, anon=TwoListingsAnonClient(), api=CountingUserTokenClient(), alerter=alerter
+    )
+
+    assert alerter.refused == 1  # one refusal is enough to stop sending
+    assert stats.alerts_sent == 3 and stats.alerts_failed == 0 and stats.alerts_held == 7
+    assert before + 44537 <= stats.alerts_retry_at <= time.time() + 44537
+    assert stats.problem() is None and stats.shortfall() is None  # the checks themselves work
+    assert stats.alert_hold().startswith("Notification limit reached: 7 alerts wait until ")
+    assert "held 7 (alert service limit reached; sending resumes at " in stats.summary()
+    with da_state.AlertStore(tmp_path / "state.db") as store:
+        assert store.count() == 3  # a held listing is not recorded, so a later check sends it
+
+    # A check during the wait sends nothing at all.
+    second = await _loop_over_wantlist(
+        tmp_path, monkeypatch, releases=5, anon=TwoListingsAnonClient(), api=CountingUserTokenClient(), alerter=alerter
+    )
+    assert alerter.refused == 1 and len(alerter.accepted) == 3
+    assert second.alerts_held == 7 and second.alerts_retry_at == stats.alerts_retry_at
+
+
+async def test_loop_sends_the_held_alerts_once_the_wait_has_passed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    alerter = QuotaAlerter(quota=3, wait=44537)
+    anon, api = TwoListingsAnonClient(), CountingUserTokenClient()
+    await _loop_over_wantlist(tmp_path, monkeypatch, releases=5, anon=anon, api=api, alerter=alerter)
+    with da_state.AlertStore(tmp_path / "state.db") as store:
+        store.set_meta(da_loop.ALERTS_RETRY_AT_KEY_PREFIX + "QuotaAlerter", repr(time.time() - 1))
+    alerter.quota = 100
+
+    stats = await _loop_over_wantlist(tmp_path, monkeypatch, releases=5, anon=anon, api=api, alerter=alerter)
+
+    assert stats.alerts_sent == 7 and stats.alerts_held == 0 and stats.alerts_retry_at is None
+    assert stats.alert_hold() is None
+    assert len(set(alerter.accepted)) == 10  # every listing went out exactly once
+    with da_state.AlertStore(tmp_path / "state.db") as store:
+        assert store.get_meta(da_loop.ALERTS_RETRY_AT_KEY_PREFIX + "QuotaAlerter") is None
+
+
+async def test_wait_of_one_alert_service_does_not_hold_another(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    with da_state.AlertStore(tmp_path / "state.db") as store:
+        store.set_meta(da_loop.ALERTS_RETRY_AT_KEY_PREFIX + "NtfyAlerter", repr(time.time() + 3600))
+    alerter = QuotaAlerter(quota=100, wait=0)
+    stats = await _loop_over_wantlist(
+        tmp_path, monkeypatch, releases=2, anon=TwoListingsAnonClient(), api=CountingUserTokenClient(), alerter=alerter
+    )
+    assert stats.alerts_sent == 4 and stats.alerts_held == 0
+
+
+def test_alert_hold_ends_when_its_time_has_passed():
+    assert da_loop.IterationStats(alerts_retry_at=time.time() - 1, alerts_held=3).alert_hold() is None
+    hold = da_loop.IterationStats(alerts_retry_at=time.time() + 60).alert_hold()
+    assert hold.startswith("Notification limit reached: alerts wait until ")
+
+
+def test_clock_names_the_date_of_another_day():
+    today = datetime.now().replace(hour=14, minute=47, second=0, microsecond=0)
+    assert da_loop._clock(today.timestamp()) == "14:47"
+    assert da_loop._clock(datetime(2026, 12, 1, 2, 10).timestamp()) == "1 Dec 02:10"
 
 
 async def test_load_wantlist_reads_utf8_regardless_of_the_locale(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):

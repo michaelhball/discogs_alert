@@ -32,6 +32,7 @@ class PushbulletAlerter(Alerter):
             logger.error("Exception sending pushbullet push", exc_info=True)
             return False
         if resp.status_code != 200:
-            log_alerter_failure("Pushbullet", resp.status_code, resp.content, resp.headers)
+            self.rate_limit_wait = log_alerter_failure("Pushbullet", resp.status_code, resp.content, resp.headers)
             return False
+        self.rate_limit_wait = None
         return True

@@ -89,6 +89,33 @@ def test_send_alert_returns_false_on_4xx(monkeypatch: pytest.MonkeyPatch, alerte
     assert alerter.send_alert("t", "b") is False
 
 
+def test_rate_limited_send_records_the_wait_and_a_later_success_clears_it(monkeypatch: pytest.MonkeyPatch, alerter):
+    # ntfy.sh answers a message over the daily quota with HTTP 429 and the seconds until the quota resets.
+    def refuse(url, content=None, headers=None, timeout=None):
+        resp = MagicMock()
+        resp.status_code = 429
+        resp.content = b'{"error":"limit reached: daily message quota reached"}'
+        resp.headers = {"Retry-After": "44537"}
+        return resp
+
+    assert alerter.rate_limit_wait is None
+    monkeypatch.setattr(httpx, "post", refuse)
+    assert alerter.send_alert("t", "b") is False
+    assert alerter.rate_limit_wait == 44537
+
+    post, _ = _fake_post(200)
+    monkeypatch.setattr(httpx, "post", post)
+    assert alerter.send_alert("t", "b") is True
+    assert alerter.rate_limit_wait is None
+
+
+def test_other_failures_record_no_wait(monkeypatch: pytest.MonkeyPatch, alerter):
+    post, _ = _fake_post(403, b"forbidden")
+    monkeypatch.setattr(httpx, "post", post)
+    assert alerter.send_alert("t", "b") is False
+    assert alerter.rate_limit_wait is None
+
+
 def test_send_alert_returns_false_on_request_exception(monkeypatch: pytest.MonkeyPatch, alerter):
     post, _ = _fake_post(raise_exc=httpx.ConnectError("nope"))
     monkeypatch.setattr(httpx, "post", post)

@@ -37,6 +37,7 @@ class TelegramAlerter(Alerter):
             logger.error("Exception sending telegram message: %s", type(exc).__name__)
             return False
         if resp.status_code != 200:
-            log_alerter_failure("Telegram", resp.status_code, resp.text, resp.headers)
+            self.rate_limit_wait = log_alerter_failure("Telegram", resp.status_code, resp.text, resp.headers)
             return False
+        self.rate_limit_wait = None
         return True
