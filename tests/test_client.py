@@ -193,6 +193,14 @@ async def test_refused_marketplace_fetch_reports_the_wait_discogs_asks_for():
         await client.get_marketplace_listings(7)
     assert excinfo.value.kind == "http_429"
     assert str(excinfo.value) == "marketplace fetch for release 7 failed: HTTP 429 (retry-after: 120)"
+    assert excinfo.value.retry_after == 120
+
+
+def test_retry_after_seconds_reads_a_number_and_nothing_else():
+    assert da_client.retry_after_seconds({"retry-after": "3600"}) == 3600
+    assert da_client.retry_after_seconds({}) is None
+    assert da_client.retry_after_seconds({"retry-after": "Mon, 30 Nov 2026 13:00:00 GMT"}) is None
+    assert da_client.retry_after_seconds({"retry-after": "-5"}) is None
 
 
 async def test_refused_marketplace_fetch_without_telling_headers_reports_the_status_alone():

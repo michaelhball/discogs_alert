@@ -27,6 +27,7 @@ import random
 import time
 from collections import Counter
 from collections.abc import Mapping
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -56,6 +57,14 @@ FILTER_ALREADY_ALERTED = "already_alerted"
 # (too many requests). One such answer stops the iteration's remaining marketplace requests.
 MARKETPLACE_RATE_LIMITED = "http_429"
 
+# Key in the alert store's metadata for the time (Unix seconds) before which Discogs asked
+# for no more marketplace requests. It lives in the store so that a restart, or a `--once`
+# run under cron, keeps to the wait.
+MARKETPLACE_RETRY_AT_KEY = "marketplace_retry_at"
+# The wait after an HTTP 429 that names none, and the longest wait the loop accepts.
+DEFAULT_RATE_LIMIT_WAIT_SECONDS = 15 * 60
+MAX_RATE_LIMIT_WAIT_SECONDS = 24 * 60 * 60
+
 # A 403 burst this large is Cloudflare bot detection, not a per-release oddity.
 CLOUDFLARE_WARN_MIN_403 = 3
 CLOUDFLARE_WARN_MIN_FRACTION = 0.25
@@ -80,6 +89,7 @@ class IterationStats:
     scrapes_ok: int = 0
     scrapes_failed: Counter = dataclasses.field(default_factory=Counter)  # http_403 / http_502 / transport
     rate_limit_skipped: int = 0  # releases left unchecked after Discogs answered a scrape with HTTP 429
+    marketplace_retry_at: float | None = None  # Unix time before which Discogs asked for no marketplace requests
     listings_seen: int = 0
     listings_filtered: Counter = dataclasses.field(default_factory=Counter)  # filter outcome → count
     alerts_sent: int = 0
@@ -132,7 +142,7 @@ class IterationStats:
             scr += f", {self._fmt(self.scrapes_failed)}"
         parts.append(scr + ")")
         if self.rate_limit_skipped:
-            parts.append(f"rate limited, {self.rate_limit_skipped} releases not checked")
+            parts.append(f"rate limited, {self.rate_limit_skipped} releases not checked{self._retry_note()}")
         lst = f"listings {self.listings_seen}, filtered {sum(self.listings_filtered.values())}"
         if self.listings_filtered:
             lst += f" ({self._fmt(self.listings_filtered)})"
@@ -149,11 +159,21 @@ class IterationStats:
 
         if self.outcome != "ok":
             return self.error or "unknown error"
+        if self.rate_limit_skipped and self.scrapes_ok == 0:
+            return (
+                "Discogs is rate-limiting marketplace requests (HTTP 429), so no listings were checked"
+                + self._retry_note()
+            )
         if self.scrapes_attempted > 0 and self.scrapes_ok == 0:
-            if self.rate_limit_skipped:
-                return "Discogs is rate-limiting marketplace requests (HTTP 429), so no listings were checked"
             return f"all {self.scrapes_attempted} marketplace scrapes failed"
         return None
+
+    def _retry_note(self) -> str:
+        """When marketplace requests resume, as local time, or "" when Discogs named no wait."""
+
+        if self.marketplace_retry_at is None:
+            return ""
+        return f"; requests resume at {datetime.fromtimestamp(self.marketplace_retry_at).strftime('%H:%M')}"
 
     def shortfall(self) -> str | None:
         """What an iteration that did check listings left unchecked, in one line, or None."""
@@ -161,7 +181,7 @@ class IterationStats:
         if self.rate_limit_skipped:
             return (
                 f"Discogs rate-limited marketplace requests (HTTP 429): "
-                f"{self.rate_limit_skipped} of {self.wantlist_size} releases not checked"
+                f"{self.rate_limit_skipped} of {self.wantlist_size} releases not checked{self._retry_note()}"
             )
         return None
 
@@ -289,6 +309,8 @@ async def process_release(
         listings = await client_anon.get_marketplace_listings(release.id)
     except da_client.MarketplaceFetchError as exc:
         stats.scrapes_failed[exc.kind] += 1
+        if exc.kind == MARKETPLACE_RATE_LIMITED:
+            _record_rate_limit_wait(store, stats, exc.retry_after)
         # One DEBUG line per failure; the iteration summary carries the counts and
         # the Cloudflare warning, so the log isn't a wall of identical WARNINGs.
         logger.debug("%s", exc, extra={**rel, "status": exc.status})
@@ -356,6 +378,36 @@ async def process_release(
         release.id, release.display_title, len(listings), matched, new_alerts, extra=rel,
     )
     return new_alerts
+
+
+def _record_rate_limit_wait(store: da_state.AlertStore, stats: IterationStats, retry_after: float | None) -> None:
+    """Store the time before which Discogs asked for no more marketplace requests:
+    the response's ``Retry-After``, or a default wait when the response names none.
+    """
+
+    wait = DEFAULT_RATE_LIMIT_WAIT_SECONDS if retry_after is None else retry_after
+    retry_at = time.time() + min(wait, MAX_RATE_LIMIT_WAIT_SECONDS)
+    if stats.marketplace_retry_at is None or retry_at > stats.marketplace_retry_at:
+        stats.marketplace_retry_at = retry_at
+        store.set_meta(MARKETPLACE_RETRY_AT_KEY, repr(retry_at))
+
+
+def _pending_rate_limit_wait(store: da_state.AlertStore) -> float | None:
+    """The stored time before which Discogs asked for no marketplace requests, or
+    None when there is no such time or it has passed (the stored value is then removed).
+    """
+
+    raw = store.get_meta(MARKETPLACE_RETRY_AT_KEY)
+    if raw is None:
+        return None
+    try:
+        retry_at = float(raw)
+    except ValueError:
+        retry_at = 0.0
+    if retry_at <= time.time():
+        store.delete_meta(MARKETPLACE_RETRY_AT_KEY)
+        return None
+    return retry_at
 
 
 async def _gated_process_release(
@@ -484,6 +536,14 @@ async def loop(
                     len(wantlist_items), max_concurrency, use_stats_gate,
                 )
 
+                # Discogs answered an earlier marketplace request with HTTP 429 and a wait that
+                # has not passed: a request now would be refused and could lengthen the wait.
+                retry_at = _pending_rate_limit_wait(store)
+                if retry_at is not None:
+                    stats.marketplace_retry_at = retry_at
+                    stats.rate_limit_skipped = len(wantlist_items)
+                    wantlist_items = []
+
                 semaphore = asyncio.Semaphore(max_concurrency)
                 tasks = [
                     _gated_process_release(
@@ -539,9 +599,8 @@ async def loop(
         elif stats.rate_limit_skipped:
             logger.warning(
                 "Discogs answered a marketplace request with HTTP 429 (too many requests), so this iteration "
-                "stopped its marketplace requests: %d of %d releases were NOT checked. The next iteration "
-                "tries again.",
-                stats.rate_limit_skipped, stats.wantlist_size,
+                "made no further marketplace requests: %d of %d releases were NOT checked%s.",
+                stats.rate_limit_skipped, stats.wantlist_size, stats._retry_note(),
             )
         elif stats.scrapes_attempted > 0 and stats.scrapes_ok == 0:
             logger.warning(

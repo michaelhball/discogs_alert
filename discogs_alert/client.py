@@ -66,10 +66,14 @@ class MarketplaceFetchError(Exception):
     says why: the transport error, or what the refusing response's headers say.
     """
 
-    def __init__(self, release_id: int, status: int | None = None, reason: str = "") -> None:
+    def __init__(
+        self, release_id: int, status: int | None = None, reason: str = "", retry_after: float | None = None
+    ) -> None:
         self.release_id = release_id
         self.status = status
         self.reason = reason
+        # Seconds the refusing response asks the client to wait (its ``Retry-After`` header), if any.
+        self.retry_after = retry_after
         super().__init__(
             f"marketplace fetch for release {release_id} failed: "
             + (
@@ -96,6 +100,18 @@ def refusal_reason(headers: Mapping[str, str | None]) -> str:
     """What a refusing response says about itself, as ``name: value`` pairs, or ``""``."""
 
     return ", ".join(f"{name}: {value}" for name in REFUSAL_HEADERS if (value := headers.get(name)))
+
+
+def retry_after_seconds(headers: Mapping[str, str | None]) -> float | None:
+    """The wait a response's ``Retry-After`` header asks for, in seconds. None when the
+    header is missing or holds a date instead of a number of seconds.
+    """
+
+    try:
+        seconds = float(headers.get("retry-after") or "")
+    except ValueError:
+        return None
+    return seconds if seconds >= 0 else None
 
 
 class UserTokenClient:
@@ -240,5 +256,7 @@ class AnonClient:
             extra={"release_id": release_id, "status": resp.status_code},
         )
         if resp.status_code != 200:
-            raise MarketplaceFetchError(release_id, resp.status_code, refusal_reason(resp.headers))
+            raise MarketplaceFetchError(
+                release_id, resp.status_code, refusal_reason(resp.headers), retry_after_seconds(resp.headers)
+            )
         return da_scrape.scrape_listings_from_marketplace(resp.text, release_id)

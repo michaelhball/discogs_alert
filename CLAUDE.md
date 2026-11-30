@@ -141,7 +141,10 @@ PR: squash-merge when CI passes. Update by hand with `uv lock --upgrade`.
     parallelism via `asyncio.Semaphore(max_concurrency=6)`. The cheap
     `/marketplace/stats/{id}` gate skips the full scrape when nothing's listed.
     One HTTP 429 from a marketplace page stops the iteration's remaining
-    requests; the next iteration tries again.
+    requests, and no iteration requests a page again until the response's
+    `Retry-After` has passed (stored in the state DB). Observed on 2026-11-30:
+    about 30 pages are answered, then a 429 with `Retry-After: 3600`; requests
+    sent during that hour were answered more and more often with 403.
   - Pushbullet — silently 401s when the account is dormant; open the app
     monthly. Telegram dedup historically broken; SQLite `AlertStore` fixed it.
 - **Don't run the loop against live APIs while iterating.** Unit tests use
