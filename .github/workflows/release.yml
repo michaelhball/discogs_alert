@@ -236,6 +236,50 @@ jobs:
             exit 1
           fi
 
+      - name: Run one check in the app with every request sent to a closed port
+        # The network libraries import parts of themselves by name at run time, which py2app's
+        # import scan cannot see. The check has to fail on the connection, not on a missing module.
+        run: |
+          set -uo pipefail
+          work="$RUNNER_TEMP/offline-check"
+          mkdir -p "$work"
+          cat > "$work/config.toml" <<TOML
+          discogs_token = "not-a-real-token"
+
+          [wantlist]
+          list_id = 1
+
+          [alerter]
+          type = "NTFY"
+
+          [alerter.ntfy]
+          topic = "discogs-alert-release-check"
+
+          [runtime]
+          state_path = "$work/state.db"
+          heartbeat_path = "$work/last_run.json"
+          currency_cache_dir = "$work/currency"
+          blocked_alert_after_minutes = 0
+          TOML
+          chmod 600 "$work/config.toml"
+          export DA_CONFIG_PATH="$work/config.toml"
+          # Nothing listens on port 9, so every request fails before it leaves the runner.
+          export HTTP_PROXY=http://127.0.0.1:9 HTTPS_PROXY=http://127.0.0.1:9 ALL_PROXY=http://127.0.0.1:9
+          export http_proxy="$HTTP_PROXY" https_proxy="$HTTP_PROXY" all_proxy="$HTTP_PROXY"
+          "dist/discogs alert.app/Contents/MacOS/discogs alert" > "$work/app.log" 2>&1 &
+          pid=$!
+          sleep 30
+          kill "$pid" 2>/dev/null || true
+          cat "$work/app.log"
+          if grep -q -E "ModuleNotFoundError|ImportError|Launch error" "$work/app.log"; then
+            echo "::error::the app is missing a module"
+            exit 1
+          fi
+          if ! grep -q "iteration finished.*ConnectError" "$work/app.log"; then
+            echo "::error::the check did not get as far as opening a connection"
+            exit 1
+          fi
+
       - name: Build .dmg
         run: make dmg
 

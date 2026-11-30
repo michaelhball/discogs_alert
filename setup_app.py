@@ -120,6 +120,11 @@ OPTIONS = {
         "pydantic_core",
         "discogs_alert",
         "httpx",
+        # httpx reaches the network through httpcore and anyio. anyio imports its asyncio
+        # backend (`anyio._backends._asyncio`) by name at run time, which py2app's import
+        # scan cannot see, so the whole package is copied.
+        "httpcore",
+        "anyio",
         "h11",
         "certifi",
         "idna",
