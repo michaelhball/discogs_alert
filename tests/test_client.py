@@ -5,6 +5,8 @@ HTTP layer with `httpx.MockTransport` so tests are fully offline.
 """
 
 
+from types import SimpleNamespace
+
 import httpx
 import pytest
 
@@ -168,3 +170,35 @@ def test_marketplace_fetch_error_kind_buckets():
     assert da_client.MarketplaceFetchError(1, 403).kind == "http_403"
     assert da_client.MarketplaceFetchError(1, None, "timeout").kind == "transport"
     assert "HTTP 403" in str(da_client.MarketplaceFetchError(7, 403))
+
+
+class _RefusingSession:
+    """Stands in for the curl_cffi session: every page request is refused with one response."""
+
+    def __init__(self, status_code: int, headers: dict[str, str]):
+        self.response = SimpleNamespace(status_code=status_code, headers=headers, text="")
+
+    async def get(self, _url, timeout):
+        return self.response
+
+    async def close(self):
+        pass
+
+
+async def test_refused_marketplace_fetch_reports_the_wait_discogs_asks_for():
+    client = da_client.AnonClient("UA")
+    await client._session.close()
+    client._session = _RefusingSession(429, {"retry-after": "120", "server": "cloudflare"})
+    with pytest.raises(da_client.MarketplaceFetchError) as excinfo:
+        await client.get_marketplace_listings(7)
+    assert excinfo.value.kind == "http_429"
+    assert str(excinfo.value) == "marketplace fetch for release 7 failed: HTTP 429 (retry-after: 120)"
+
+
+async def test_refused_marketplace_fetch_without_telling_headers_reports_the_status_alone():
+    client = da_client.AnonClient("UA")
+    await client._session.close()
+    client._session = _RefusingSession(403, {"server": "cloudflare"})
+    with pytest.raises(da_client.MarketplaceFetchError) as excinfo:
+        await client.get_marketplace_listings(7)
+    assert str(excinfo.value) == "marketplace fetch for release 7 failed: HTTP 403"
