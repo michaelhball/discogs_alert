@@ -5,8 +5,8 @@ framework for macOS apps distributed outside the App Store. We use the
 Sparkle 2.x ``SPUStandardUpdaterController`` API, which gives us a
 turnkey updater with a built-in UI: it checks an ``appcast.xml`` feed
 listing each release, downloads the matching DMG, verifies an EdDSA
-signature against a public key in our ``Info.plist``, and prompts the
-user to install.
+signature against a public key in our ``Info.plist``, and installs the
+update when the app quits (``SUAutomaticallyUpdate`` in ``Info.plist``).
 
 This module is **only useful inside the py2app ``.app`` bundle**, which
 ships ``Sparkle.framework`` under ``Contents/Frameworks/`` and has the

@@ -52,7 +52,7 @@ Either way you get a `discogs_alert` command (equivalent to `python -m discogs_a
 
 ### macOS `.app` (drag-install, no Python required)
 
-Download the latest `.dmg` from [Releases](https://github.com/michaelhball/discogs_alert/releases), open it, drag `discogs alert.app` into `/Applications`. The app self-updates via Sparkle whenever a new version is published.
+Download the latest `.dmg` from [Releases](https://github.com/michaelhball/discogs_alert/releases), open it, drag `discogs alert.app` into `/Applications`. The app updates itself via Sparkle: it checks once a day, downloads a new version in the background and installs it when the app quits. "Check for updates…" in the menu checks on demand.
 
 > On first launch, macOS Gatekeeper may say "discogs alert can't be opened because Apple cannot check it for malicious software." Right-click the app → Open → confirm; you only have to do this once.
 
