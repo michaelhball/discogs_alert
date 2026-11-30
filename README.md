@@ -377,6 +377,8 @@ $ pip install 'discogs_alert[menubar]'
 $ python -m discogs_alert.menubar
 ```
 
+The app starts paused: choose "Start checking" in its menu to begin, and "Pause checking" to stop without quitting (a check in progress stops at once). The app remembers that choice across restarts and updates. "Check Discogs now" runs one check either way.
+
 The menu-bar app is **not** the always-on path — closing it stops the loop. Use it interactively while at your Mac; pair it with `launchd` (above) for 24/7 monitoring.
 
 #### Building a standalone `.app` / `.dmg`

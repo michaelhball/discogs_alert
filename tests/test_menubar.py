@@ -7,6 +7,7 @@ formatting, lifecycle) which is rumps-free.
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -53,8 +54,16 @@ def test_status_title_default():
 
 def test_status_title_with_error():
     ctl = da_menubar.MenubarController(_minimal_config())
+    ctl.checking = True
     ctl.last_error = "boom"
     assert ctl.status_title() == "⚠️"
+
+
+def test_status_title_hides_an_old_error_while_paused():
+    ctl = da_menubar.MenubarController(_minimal_config())
+    ctl.last_error = "boom"
+    assert ctl.status_title() is None
+    assert ctl.error_str() == "⚠️ boom"  # the menu still says what went wrong
 
 
 def test_menu_bar_icon_ships_inside_the_package():
@@ -258,6 +267,203 @@ def test_start_only_spawns_one_thread(monkeypatch: pytest.MonkeyPatch):
     ctl.start()
     ctl.start()
     assert len(threads) == 1
+
+
+# -- starting and pausing the checks ---------------------------------------
+
+
+class _FakeDiscogsClient:
+    """Stands in for both Discogs clients, which the worker opens at start and closes at the end."""
+
+    def __init__(self, *_args, **_kwargs):
+        pass
+
+    async def aclose(self):
+        pass
+
+
+class _Worker:
+    """Runs a controller's worker loop on the test's event loop, with checks that never
+    touch the network: each check records that it started, then waits until the test
+    releases it or pausing cancels it.
+    """
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, ctl: da_menubar.MenubarController):
+        self.ctl = ctl
+        self.started = 0
+        self.finished = 0
+        self.cancelled = 0
+        self.release = asyncio.Event()
+        monkeypatch.setattr(da_menubar.da_client, "UserTokenClient", _FakeDiscogsClient)
+        monkeypatch.setattr(da_menubar.da_client, "AnonClient", _FakeDiscogsClient)
+        monkeypatch.setattr(ctl, "_run_one_iteration", self._check)
+        self.task = asyncio.ensure_future(ctl._loop_forever())
+
+    async def _check(self, _user_token_client, _anon_client):
+        self.started += 1
+        try:
+            await self.release.wait()
+        except asyncio.CancelledError:
+            self.cancelled += 1
+            raise
+        self.finished += 1
+
+    async def until(self, condition) -> None:
+        """Let the worker run until `condition()` holds; fail the test if it never does."""
+
+        for _ in range(200):
+            if condition():
+                return
+            await asyncio.sleep(0)
+        raise AssertionError("the worker never reached the expected state")
+
+    async def settle(self) -> None:
+        for _ in range(20):
+            await asyncio.sleep(0)
+
+    async def shut_down(self) -> None:
+        self.task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await self.task
+
+
+async def test_app_stays_paused_until_the_user_starts_checking(monkeypatch: pytest.MonkeyPatch):
+    # A config file alone must not start the checks.
+    ctl = da_menubar.MenubarController(_minimal_config())
+    ctl.restore_checking()
+    worker = _Worker(monkeypatch, ctl)
+    await worker.settle()
+
+    assert worker.started == 0
+    assert ctl.state_str() == "Paused"
+    assert ctl.toggle_title() == "Start checking"
+    await worker.shut_down()
+
+
+async def test_start_checking_runs_a_check_at_once_and_schedules_the_next(monkeypatch: pytest.MonkeyPatch):
+    ctl = da_menubar.MenubarController(_minimal_config())
+    worker = _Worker(monkeypatch, ctl)
+    await worker.settle()
+
+    ctl.set_checking(True)
+    await worker.until(lambda: worker.started == 1)
+    assert ctl.state_str() == "Checking Discogs now…"
+    assert ctl.toggle_title() == "Pause checking"
+
+    worker.release.set()
+    await worker.until(lambda: worker.finished == 1 and not ctl.check_running)
+    await worker.until(lambda: ctl.next_check_at is not None)
+    assert ctl.state_str().startswith("Next check: ")
+    assert worker.started == 1  # the next check waits for the interval
+    await worker.shut_down()
+
+
+async def test_pause_checking_cancels_the_check_in_progress(monkeypatch: pytest.MonkeyPatch):
+    # A check of a large wantlist runs for minutes, so pausing must not wait for its end.
+    ctl = da_menubar.MenubarController(_minimal_config())
+    worker = _Worker(monkeypatch, ctl)
+    ctl.set_checking(True)
+    await worker.until(lambda: worker.started == 1)
+
+    ctl.set_checking(False)
+    await worker.until(lambda: worker.cancelled == 1 and not ctl.check_running)
+    await worker.settle()
+
+    assert worker.finished == 0 and worker.started == 1
+    assert ctl.state_str() == "Paused"
+    assert not worker.task.done()  # the worker keeps running, ready to start again
+    await worker.shut_down()
+
+
+async def test_check_now_while_paused_runs_one_check_and_stays_paused(monkeypatch: pytest.MonkeyPatch):
+    ctl = da_menubar.MenubarController(_minimal_config())
+    worker = _Worker(monkeypatch, ctl)
+    worker.release.set()
+    await worker.settle()
+
+    assert ctl.check_now() is True
+    await worker.until(lambda: worker.finished == 1)
+    await worker.settle()
+
+    assert worker.started == 1
+    assert ctl.checking is False and ctl.state_str() == "Paused"
+    await worker.shut_down()
+
+
+async def test_check_now_during_a_check_does_not_queue_a_second_one(monkeypatch: pytest.MonkeyPatch):
+    ctl = da_menubar.MenubarController(_minimal_config())
+    worker = _Worker(monkeypatch, ctl)
+    await worker.settle()
+    ctl.check_now()
+    await worker.until(lambda: worker.started == 1)
+
+    assert ctl.check_now() is True
+    worker.release.set()
+    await worker.until(lambda: worker.finished == 1)
+    await worker.settle()
+
+    assert worker.started == 1
+    await worker.shut_down()
+
+
+async def test_failed_check_is_reported_and_the_worker_keeps_running(monkeypatch: pytest.MonkeyPatch):
+    ctl = da_menubar.MenubarController(_minimal_config())
+    worker = _Worker(monkeypatch, ctl)
+
+    async def failing_check(_user_token_client, _anon_client):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(ctl, "_run_one_iteration", failing_check)
+    await worker.settle()
+    ctl.check_now()
+    await worker.until(lambda: ctl.last_error is not None)
+    await worker.settle()
+
+    assert ctl.error_str() == "⚠️ RuntimeError('boom')"
+    assert not worker.task.done() and not ctl.check_running
+    await worker.shut_down()
+
+
+async def test_shutting_the_worker_down_ends_the_check_in_progress(monkeypatch: pytest.MonkeyPatch):
+    ctl = da_menubar.MenubarController(_minimal_config())
+    worker = _Worker(monkeypatch, ctl)
+    ctl.set_checking(True)
+    await worker.until(lambda: worker.started == 1)
+
+    await worker.shut_down()
+    assert worker.cancelled == 1 and not ctl.check_running
+
+
+def test_checking_choice_survives_a_relaunch():
+    first = da_menubar.MenubarController(_minimal_config())
+    first.restore_checking()
+    assert first.checking is False  # nothing stored at the first launch
+
+    first.set_checking(True)
+    relaunched = da_menubar.MenubarController(_minimal_config())
+    relaunched.restore_checking()
+    assert relaunched.checking is True
+
+    relaunched.set_checking(False)
+    again = da_menubar.MenubarController(_minimal_config())
+    again.restore_checking()
+    assert again.checking is False
+
+
+def test_menu_offers_to_start_or_pause_checking(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(da_menubar, "rumps", _fake_rumps())
+    app = da_menubar.MenubarApp(_minimal_config())
+
+    def titles():
+        return [item.title for item in app.app.menu if item is not None]
+
+    assert titles()[0] == "Paused"
+    assert "Start checking" in titles() and "Pause checking" not in titles()
+
+    toggle = next(item for item in app.app.menu if item is not None and item.title == "Start checking")
+    toggle.callback(toggle)
+    assert app.controller.checking is True
+    assert "Pause checking" in titles() and "Start checking" not in titles()
 
 
 # -- module-level guard rails ---------------------------------------------
