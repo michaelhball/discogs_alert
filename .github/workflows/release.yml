@@ -210,6 +210,32 @@ jobs:
           test -f "dist/discogs alert.app/Contents/Resources/AppIcon.icns"
           test -n "$(find "dist/discogs alert.app/Contents/Resources" -name MenuBarIcon.pdf)"
 
+      - name: Launch the app and check it starts
+        # A bundle can build and still fail at launch, when py2app leaves out a module or a
+        # data file. Without a config file the app shows its setup menu and starts no checks.
+        run: |
+          set -uo pipefail
+          log="$RUNNER_TEMP/launch.log"
+          DA_CONFIG_PATH="$RUNNER_TEMP/no-config/config.toml" \
+              "dist/discogs alert.app/Contents/MacOS/discogs alert" > "$log" 2>&1 &
+          pid=$!
+          sleep 20
+          cat "$log"
+          if ! kill -0 "$pid" 2>/dev/null; then
+            echo "::error::the app exited within 20 seconds of launch"
+            exit 1
+          fi
+          kill "$pid"
+          # py2app keeps the process alive behind an error dialog when the main script raises.
+          if grep -q "Launch error" "$log"; then
+            echo "::error::the app failed at launch"
+            exit 1
+          fi
+          if ! grep -q "entering first-launch mode" "$log"; then
+            echo "::error::the app did not reach its setup menu"
+            exit 1
+          fi
+
       - name: Build .dmg
         run: make dmg
 
