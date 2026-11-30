@@ -56,6 +56,9 @@ _RUMPS_NAME = "discogs_alert"
 
 # Title of the menu item that quits the app.
 QUIT_TITLE = f"Quit {APP_NAME}"
+
+# Greyed-out menu line that names the running version.
+VERSION_TITLE = f"Version {discogs_alert.__version__}"
 # The menu-bar icon: a template image, which macOS recolours for light and dark menu bars.
 # `make icons` renders it from `macos/MenuBarIcon.svg`. The path starts at the package, not at this
 # file: py2app copies this module out of the package to run it as the main script of the .app.
@@ -331,6 +334,7 @@ class MenubarApp:  # pragma: no cover — wired up to AppKit at runtime, not uni
             rumps.MenuItem("Open config file…", callback=self._on_open_config),
             rumps.MenuItem("Reveal state DB…", callback=self._on_reveal_state),
             None,
+            rumps.MenuItem(VERSION_TITLE, key=""),
             rumps.MenuItem(QUIT_TITLE, callback=rumps.quit_application),
         ]
         return items
@@ -457,6 +461,8 @@ def _run_first_launch_app(config_path: Path, exc) -> None:  # pragma: no cover
                 "See examples/config.example.toml in the source repo.",
             ),
         ),
+        None,
+        rumps.MenuItem(VERSION_TITLE, key=""),
     ]
     # Make sure the parent directory exists so the user has somewhere to
     # save the file from their editor.

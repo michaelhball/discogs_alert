@@ -291,6 +291,17 @@ def test_menu_keeps_its_quit_item_after_a_refresh(monkeypatch: pytest.MonkeyPatc
     assert app.app.kwargs["quit_button"] is None
 
 
+def test_menu_names_the_running_version_above_the_quit_item(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(da_menubar, "rumps", _fake_rumps())
+    app = da_menubar.MenubarApp(_minimal_config())
+
+    app._refresh_menu(None)
+    version_item = app.app.menu[-2]
+    assert version_item.title == f"Version {discogs_alert.__version__}"
+    # rumps greys out an item that has no callback, so the line cannot be clicked.
+    assert version_item.callback is None
+
+
 def test_bundle_and_notifications_share_one_app_name():
     # `setup_app.py` runs py2app on import, so read the name from its source.
     source = (Path(__file__).parent.parent / "setup_app.py").read_text(encoding="utf-8")
