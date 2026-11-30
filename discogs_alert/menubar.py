@@ -22,6 +22,7 @@ import logging
 import os
 import subprocess
 import threading
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -61,6 +62,14 @@ QUIT_TITLE = f"Quit {APP_NAME}"
 # be mistaken for "Check for updates…", which looks for a new version of the app.
 CHECK_NOW_TITLE = "Check Discogs now"
 
+# Titles of the menu item that turns the scheduled checks on and off.
+START_CHECKING_TITLE = "Start checking"
+PAUSE_CHECKING_TITLE = "Pause checking"
+
+# Key in the alert store's metadata that holds the user's last choice between checking ("1")
+# and paused ("0"), so the choice survives a relaunch and an update.
+CHECKING_KEY = "menubar_checking"
+
 # Greyed-out menu line that names the running version.
 VERSION_TITLE = f"Version {discogs_alert.__version__}"
 # The menu-bar icon: a template image, which macOS recolours for light and dark menu bars.
@@ -97,6 +106,17 @@ class MenubarController:
         # gating the next iteration.
         self._asyncio_loop: asyncio.AbstractEventLoop | None = None
         self._tick_event: asyncio.Event | None = None
+        # Whether the scheduled checks run. A config file alone does not start them: the app
+        # stays paused until the user chooses "Start checking", and `restore_checking` reads
+        # that choice back at the next launch.
+        self.checking = False
+        # True while a check is in progress, and the time the next scheduled check starts.
+        self.check_running = False
+        self.next_check_at: datetime | None = None
+        # Set by "Check Discogs now": one check is due even while the app is paused.
+        self._check_once = False
+        # The check in progress, so that pausing can cancel it. Touched only on the worker's loop.
+        self._iteration_task: asyncio.Future | None = None
         # Latest status, updated after every iteration.
         self.last_check_at: datetime | None = None
         self.last_alerts_24h: int = 0
@@ -108,7 +128,24 @@ class MenubarController:
     def status_title(self) -> str | None:
         """The text shown beside the menu-bar icon: a warning sign after a failed check, otherwise none."""
 
-        return None if self.last_error is None else "⚠️"
+        if self.last_error is None or not (self.checking or self.check_running):
+            return None
+        return "⚠️"
+
+    def state_str(self) -> str:
+        """What the app is doing at the moment, as the menu's first line."""
+
+        with self._lock:
+            if self.check_running:
+                return "Checking Discogs now…"
+            if not self.checking:
+                return "Paused"
+            if self.next_check_at is not None:
+                return f"Next check: {self.next_check_at.strftime('%H:%M:%S')}"
+        return "Starting…"
+
+    def toggle_title(self) -> str:
+        return PAUSE_CHECKING_TITLE if self.checking else START_CHECKING_TITLE
 
     def last_check_str(self) -> str:
         if self.last_check_at is None:
@@ -147,10 +184,37 @@ class MenubarController:
             logger.warning("could not restore the last check from the heartbeat file", exc_info=True)
         self._read_alert_counts()
 
+    def _state_path(self) -> Path:
+        return Path(self.cfg.runtime.state_path) if self.cfg.runtime.state_path else da_state.DEFAULT_STATE_PATH
+
+    def restore_checking(self) -> None:
+        """Read back whether the user left the app checking or paused. Paused when
+        nothing is stored, which is the case at the first launch.
+        """
+
+        path = self._state_path()
+        if not path.exists():
+            return
+        try:
+            with da_state.AlertStore(path) as store:
+                saved = store.get_meta(CHECKING_KEY)
+        except Exception:
+            logger.exception("failed to read the saved checking choice")
+            return
+        with self._lock:
+            self.checking = saved == "1"
+
+    def _save_checking(self, enabled: bool) -> None:
+        try:
+            with da_state.AlertStore(self._state_path()) as store:
+                store.set_meta(CHECKING_KEY, "1" if enabled else "0")
+        except Exception:
+            logger.exception("failed to save the checking choice")
+
     def _read_alert_counts(self) -> None:
         """Read the alert counts from the alert store, if an earlier run made one."""
 
-        path = Path(self.cfg.runtime.state_path) if self.cfg.runtime.state_path else da_state.DEFAULT_STATE_PATH
+        path = self._state_path()
         if not path.exists():
             return
         try:
@@ -249,13 +313,14 @@ class MenubarController:
             self.last_error = stats.problem() or stats.shortfall()
         self._read_alert_counts()
 
-    async def _loop_forever(self) -> None:  # pragma: no cover — runs in the worker thread, needs network
+    async def _loop_forever(self) -> None:
         """The async main loop the worker thread runs.
 
-        Two ways out of the inter-iteration sleep:
-        1. The interval expires (normal cadence).
-        2. ``self._tick_event`` fires — set via ``check_now()`` from the
-           AppKit thread when the user clicks "Check Discogs now".
+        Each turn runs one check if one is due, then waits. A check is due
+        while the app is checking, and once after "Check Discogs now". The wait
+        ends when the interval expires (only while checking) or when the
+        AppKit thread sets ``self._tick_event``: "Check Discogs now", "Start
+        checking" and "Pause checking" all do.
         """
 
         interval_seconds = max(1, int(3600 / self.cfg.frequency))
@@ -268,27 +333,70 @@ class MenubarController:
         anon_client = da_client.AnonClient(self.cfg.user_agent)
         try:
             while not self._stop_event.is_set():
-                try:
-                    await self._run_one_iteration(user_token_client, anon_client)
-                except Exception as exc:
-                    logger.exception("iteration failed")
-                    with self._lock:
-                        self.last_error = repr(exc)
-                # Sleep until either the interval expires or someone sets
-                # the tick event from another thread (e.g. "Check Discogs now").
-                try:
-                    await asyncio.wait_for(self._tick_event.wait(), timeout=interval_seconds)
-                except TimeoutError:
-                    pass
-                self._tick_event.clear()
+                if self._claim_due_check():
+                    await self._run_cancellable_iteration(user_token_client, anon_client)
+                await self._wait_for_next_check(interval_seconds)
         finally:
             await anon_client.aclose()
             await user_token_client.aclose()
 
+    def _claim_due_check(self) -> bool:
+        """Whether a check is due now. Uses up a "Check Discogs now" request."""
+
+        with self._lock:
+            due = self.checking or self._check_once
+            self._check_once = False
+        return due
+
+    async def _run_cancellable_iteration(
+        self,
+        user_token_client: da_client.UserTokenClient,
+        anon_client: da_client.AnonClient,
+    ) -> None:
+        """Run one check as a task of its own, so that "Pause checking" can cancel
+        it: a check of a large wantlist runs for minutes.
+        """
+
+        task = asyncio.ensure_future(self._run_one_iteration(user_token_client, anon_client))
+        self._iteration_task = task
+        with self._lock:
+            self.check_running = True
+        try:
+            await task
+        except asyncio.CancelledError:
+            current = asyncio.current_task()
+            if current is not None and current.cancelling():
+                raise  # the worker itself is shutting down
+            logger.info("check stopped: checking was paused")
+        except Exception as exc:
+            logger.exception("iteration failed")
+            with self._lock:
+                self.last_error = repr(exc)
+        finally:
+            self._iteration_task = None
+            with self._lock:
+                self.check_running = False
+
+    async def _wait_for_next_check(self, interval_seconds: int) -> None:
+        """Sleep until the next scheduled check, or without a time limit while
+        paused. Setting ``self._tick_event`` from another thread ends the sleep.
+        """
+
+        if self._tick_event is None:  # set by `_loop_forever` before the first wait
+            return
+        with self._lock:
+            checking = self.checking
+            self.next_check_at = datetime.fromtimestamp(time.time() + interval_seconds) if checking else None
+        try:
+            await asyncio.wait_for(self._tick_event.wait(), timeout=interval_seconds if checking else None)
+        except TimeoutError:
+            pass
+        self._tick_event.clear()
+
     def check_now(self) -> bool:
-        """Threadsafe: poke the worker thread to skip the rest of its sleep
-        and run another iteration immediately. Returns True if the poke was
-        scheduled, False if the worker isn't running yet.
+        """Threadsafe: ask the worker thread for one check at once, whether the
+        app is checking or paused. Returns True if the request was scheduled or
+        a check is already in progress, False if the worker isn't running yet.
 
         Called from the AppKit (rumps) thread. Delegates to the worker's
         event loop via ``call_soon_threadsafe`` to set the asyncio.Event the
@@ -297,10 +405,36 @@ class MenubarController:
 
         if self._asyncio_loop is None or self._tick_event is None:
             return False
+        with self._lock:
+            if self.check_running:
+                return True
+            self._check_once = True
         # `call_soon_threadsafe` is the only safe way to interact with an
         # asyncio loop from another thread.
         self._asyncio_loop.call_soon_threadsafe(self._tick_event.set)
         return True
+
+    def set_checking(self, enabled: bool) -> None:
+        """Threadsafe: turn the scheduled checks on or off and remember the
+        choice. Turning them on starts a check at once. Turning them off
+        cancels the check in progress.
+        """
+
+        with self._lock:
+            self.checking = enabled
+            if not enabled:
+                self.next_check_at = None
+        self._save_checking(enabled)
+        if self._asyncio_loop is not None:
+            self._asyncio_loop.call_soon_threadsafe(self._wake_worker, not enabled)
+
+    def _wake_worker(self, cancel_running_check: bool) -> None:
+        """Runs on the worker's loop: end its sleep, and cancel the check in progress if asked."""
+
+        if cancel_running_check and self._iteration_task is not None:
+            self._iteration_task.cancel()
+        if self._tick_event is not None:
+            self._tick_event.set()
 
     def start(self) -> None:
         """Spawn the worker thread that drives the async loop."""
@@ -343,6 +477,7 @@ class MenubarApp:  # pragma: no cover — wired up to AppKit at runtime, not uni
         _require_rumps()
         self.controller = MenubarController(cfg)
         self.controller.restore_last_run()
+        self.controller.restore_checking()
         # `quit_button=None`: rumps adds its own quit item once, at launch, and the refresh below
         # clears the whole menu, so `_menu_items` supplies the quit item on every rebuild.
         self.app = rumps.App(
@@ -362,6 +497,7 @@ class MenubarApp:  # pragma: no cover — wired up to AppKit at runtime, not uni
         """
 
         items = [
+            rumps.MenuItem(self.controller.state_str(), key=""),
             rumps.MenuItem(self.controller.last_check_str(), key=""),
             rumps.MenuItem(self.controller.alerts_str(), key=""),
         ]
@@ -370,6 +506,7 @@ class MenubarApp:  # pragma: no cover — wired up to AppKit at runtime, not uni
         items += [
             None,
             rumps.MenuItem(CHECK_NOW_TITLE, callback=self._on_check_now),
+            rumps.MenuItem(self.controller.toggle_title(), callback=self._on_toggle_checking),
             None,
             rumps.MenuItem("Open config file…", callback=self._on_open_config),
             None,
@@ -404,6 +541,10 @@ class MenubarApp:  # pragma: no cover — wired up to AppKit at runtime, not uni
             # only in the brief window between app launch and the first
             # iteration kicking off.
             rumps.notification(APP_NAME, "", "Worker not ready yet; try again in a moment")
+
+    def _on_toggle_checking(self, _sender):
+        self.controller.set_checking(not self.controller.checking)
+        self._refresh_menu(None)
 
     def _on_open_config(self, _sender):
         path = da_config.DEFAULT_CONFIG_PATH
