@@ -61,6 +61,13 @@ MARKETPLACE_RATE_LIMITED = "http_429"
 # for no more marketplace requests. It lives in the store so that a restart, or a `--once`
 # run under cron, keeps to the wait.
 MARKETPLACE_RETRY_AT_KEY = "marketplace_retry_at"
+# Start of the metadata key for the time (Unix seconds) before which the alert service asked
+# for no more messages. The alerter's class name completes the key, so a wait that one
+# service asked for does not hold alerts after the user moves to another service.
+ALERTS_RETRY_AT_KEY_PREFIX = "alerts_retry_at:"
+# After this many failed sends in a row, an iteration sends no further alert. A dead token or
+# an outage then costs three requests per iteration instead of one per waiting listing.
+MAX_ALERT_FAILURES_IN_A_ROW = 3
 # The wait after an HTTP 429 that names none, and the longest wait the loop accepts.
 DEFAULT_RATE_LIMIT_WAIT_SECONDS = 15 * 60
 MAX_RATE_LIMIT_WAIT_SECONDS = 24 * 60 * 60
@@ -94,6 +101,9 @@ class IterationStats:
     listings_filtered: Counter = dataclasses.field(default_factory=Counter)  # filter outcome → count
     alerts_sent: int = 0
     alerts_failed: int = 0
+    alerts_held: int = 0  # matching listings not sent: the service asked for a wait, or sends kept failing
+    alert_failure_streak: int = 0  # failed sends in a row, up to MAX_ALERT_FAILURES_IN_A_ROW
+    alerts_retry_at: float | None = None  # Unix time before which the alert service asked for no messages
     release_errors: int = 0
     api_rate_limit_remaining: int | None = None
     api_rate_limit: int | None = None
@@ -147,7 +157,12 @@ class IterationStats:
         if self.listings_filtered:
             lst += f" ({self._fmt(self.listings_filtered)})"
         parts.append(lst)
-        parts.append(f"alerts sent {self.alerts_sent}, failed {self.alerts_failed}")
+        alerts = f"alerts sent {self.alerts_sent}, failed {self.alerts_failed}"
+        if self.alerts_held:
+            alerts += f", held {self.alerts_held}"
+        if self.alerts_retry_at is not None:
+            alerts += f" (alert service limit reached; sending resumes at {_clock(self.alerts_retry_at)})"
+        parts.append(alerts)
         if self.release_errors:
             parts.append(f"release errors {self.release_errors}")
         if self.api_rate_limit_remaining is not None:
@@ -173,7 +188,29 @@ class IterationStats:
 
         if self.marketplace_retry_at is None:
             return ""
-        return f"; requests resume at {datetime.fromtimestamp(self.marketplace_retry_at).strftime('%H:%M')}"
+        return f"; requests resume at {_clock(self.marketplace_retry_at)}"
+
+    def alert_hold(self) -> str | None:
+        """Why alerts are not going out although everything works, in one line, or
+        None when alerts go out. The alert service has refused a message as one too
+        many and named a time; the listings found until then are sent after it.
+        """
+
+        if self.alerts_retry_at is None or self.alerts_retry_at <= time.time():
+            return None
+        waiting = f"{self.alerts_held} alerts wait" if self.alerts_held else "alerts wait"
+        return f"Notification limit reached: {waiting} until {_clock(self.alerts_retry_at)}"
+
+    def alert_failure(self) -> str | None:
+        """What went wrong with the alerts, in one line, when sends failed several times
+        in a row and the iteration stopped sending; None otherwise. Unlike a hold, the
+        service named no time at which sending works again.
+        """
+
+        if self.alert_failure_streak < MAX_ALERT_FAILURES_IN_A_ROW:
+            return None
+        waiting = f"{self.alerts_held} alerts wait for the next check"
+        return f"Alerts are failing: {self.alerts_failed} sends failed, {waiting}"
 
     def shortfall(self) -> str | None:
         """What an iteration that did check listings left unchecked, in one line, or None."""
@@ -196,6 +233,15 @@ class IterationStats:
     def looks_cloudflare_blocked(self) -> bool:
         n = self.cloudflare_blocked
         return n >= CLOUDFLARE_WARN_MIN_403 and n >= CLOUDFLARE_WARN_MIN_FRACTION * max(1, self.scrapes_attempted)
+
+
+def _clock(timestamp: float) -> str:
+    """A Unix time as local time of day, with the date when the day is not today."""
+
+    when = datetime.fromtimestamp(timestamp)
+    if when.date() == datetime.now().date():
+        return when.strftime("%H:%M")
+    return f"{when.day} {when.strftime('%b %H:%M')}"
 
 
 async def load_wantlist(
@@ -360,18 +406,37 @@ async def process_release(
         message_body = f"Listing available: {listing.url}"
         price_string = f"{dac.CURRENCIES_REVERSED[listing.price.currency]}{listing.total_price:.2f}"
         logger.info("%s (%s) — %s", message_title, price_string, message_body, extra=lst)
+        if stats.alerts_retry_at is not None or stats.alert_failure_streak >= MAX_ALERT_FAILURES_IN_A_ROW:
+            # The alert service asked the sender to wait, or the last sends all failed. The
+            # listing stays unrecorded, so a later iteration sends it.
+            stats.alerts_held += 1
+            continue
         # Alerters are sync (HTTP calls inside, but rare and serial). If they
         # become a bottleneck, wrap in `asyncio.to_thread`.
         if alerter.send_alert(message_title, message_body):
             store.mark_seen(listing.id, release.id, message_title, message_body)
             stats.alerts_sent += 1
+            stats.alert_failure_streak = 0
             new_alerts += 1
+        elif (wait := getattr(alerter, "rate_limit_wait", None)) is not None:
+            stats.alerts_retry_at = hold_alerts(store, alerter, wait)
+            stats.alerts_held += 1
+            logger.warning(
+                "the alert service refused a message as one too many; holding alerts until %s",
+                _clock(stats.alerts_retry_at or time.time()), extra=lst,
+            )
         else:
             stats.alerts_failed += 1
+            stats.alert_failure_streak += 1
             logger.warning(
                 "alert via %s failed for listing %s (%s); will retry next iteration",
                 type(alerter).__name__, listing.id, release.display_title, extra=lst,
             )
+            if stats.alert_failure_streak == MAX_ALERT_FAILURES_IN_A_ROW:
+                logger.warning(
+                    "%d alerts in a row failed; this iteration sends no further alert",
+                    MAX_ALERT_FAILURES_IN_A_ROW,
+                )
 
     logger.debug(
         "release %s (%s): %d listing(s), %d matched, %d alerted",
@@ -392,12 +457,12 @@ def _record_rate_limit_wait(store: da_state.AlertStore, stats: IterationStats, r
         store.set_meta(MARKETPLACE_RETRY_AT_KEY, repr(retry_at))
 
 
-def _pending_rate_limit_wait(store: da_state.AlertStore) -> float | None:
-    """The stored time before which Discogs asked for no marketplace requests, or
+def _pending_wait(store: da_state.AlertStore, key: str) -> float | None:
+    """The time stored under ``key`` before which a service asked for no requests, or
     None when there is no such time or it has passed (the stored value is then removed).
     """
 
-    raw = store.get_meta(MARKETPLACE_RETRY_AT_KEY)
+    raw = store.get_meta(key)
     if raw is None:
         return None
     try:
@@ -405,8 +470,30 @@ def _pending_rate_limit_wait(store: da_state.AlertStore) -> float | None:
     except ValueError:
         retry_at = 0.0
     if retry_at <= time.time():
-        store.delete_meta(MARKETPLACE_RETRY_AT_KEY)
+        store.delete_meta(key)
         return None
+    return retry_at
+
+
+def _alerts_retry_at_key(alerter: Alerter) -> str:
+    return ALERTS_RETRY_AT_KEY_PREFIX + type(alerter).__name__
+
+
+def alerts_held_until(store: da_state.AlertStore, alerter: Alerter) -> float | None:
+    """The time before which the alert service asked for no more messages, or None
+    when messages may be sent.
+    """
+
+    return _pending_wait(store, _alerts_retry_at_key(alerter))
+
+
+def hold_alerts(store: da_state.AlertStore, alerter: Alerter, wait: float) -> float:
+    """Store and return the time, ``wait`` seconds ahead, before which the alert
+    service asked for no more messages.
+    """
+
+    retry_at = time.time() + min(wait, MAX_RATE_LIMIT_WAIT_SECONDS)
+    store.set_meta(_alerts_retry_at_key(alerter), repr(retry_at))
     return retry_at
 
 
@@ -538,7 +625,8 @@ async def loop(
 
                 # Discogs answered an earlier marketplace request with HTTP 429 and a wait that
                 # has not passed: a request now would be refused and could lengthen the wait.
-                retry_at = _pending_rate_limit_wait(store)
+                stats.alerts_retry_at = alerts_held_until(store, alerter)
+                retry_at = _pending_wait(store, MARKETPLACE_RETRY_AT_KEY)
                 if retry_at is not None:
                     stats.marketplace_retry_at = retry_at
                     stats.rate_limit_skipped = len(wantlist_items)

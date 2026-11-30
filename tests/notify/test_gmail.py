@@ -77,6 +77,47 @@ def test_send_alert_returns_false_on_generic_smtp_failure(monkeypatch: pytest.Mo
     assert alerter.send_alert("t", "b") is False
 
 
+def test_sending_limit_wait_tells_limits_from_other_refusals():
+    daily = da_gmail.sending_limit_wait(550, b"5.4.5 Daily user sending limit exceeded. For more information ...")
+    assert daily == da_gmail.DAILY_LIMIT_WAIT_SECONDS
+    temporary = da_gmail.sending_limit_wait(421, b"4.7.28 Gmail has detected an unusual rate of email ... rate limited")
+    assert temporary == da_gmail.TEMPORARY_LIMIT_WAIT_SECONDS
+    peak = da_gmail.sending_limit_wait(450, "4.2.1 Peak SMTP relay limit exceeded")
+    assert peak == da_gmail.TEMPORARY_LIMIT_WAIT_SECONDS
+    assert da_gmail.sending_limit_wait(550, b"5.1.1 The email account that you tried to reach does not exist") is None
+    assert da_gmail.sending_limit_wait(421, b"4.3.0 Temporary system problem") is None
+
+
+def test_daily_sending_limit_records_a_wait_and_a_later_success_clears_it(monkeypatch: pytest.MonkeyPatch, alerter):
+    monkeypatch.setattr(da_gmail.smtplib, "SMTP_SSL", _FakeSMTP)
+    _FakeSMTP.send_exc = da_gmail.smtplib.SMTPDataError(550, b"5.4.5 Daily user sending limit exceeded.")
+    assert alerter.send_alert("t", "b") is False
+    assert alerter.rate_limit_wait == da_gmail.DAILY_LIMIT_WAIT_SECONDS
+
+    _FakeSMTP.send_exc = None
+    assert alerter.send_alert("t", "b") is True
+    assert alerter.rate_limit_wait is None
+
+
+def test_sending_limit_reported_per_recipient_records_a_wait(monkeypatch: pytest.MonkeyPatch, alerter):
+    monkeypatch.setattr(da_gmail.smtplib, "SMTP_SSL", _FakeSMTP)
+    refused = {"alice@gmail.com": (550, b"5.4.5 Daily user sending limit exceeded.")}
+    _FakeSMTP.send_exc = da_gmail.smtplib.SMTPRecipientsRefused(refused)
+    assert alerter.send_alert("t", "b") is False
+    assert alerter.rate_limit_wait == da_gmail.DAILY_LIMIT_WAIT_SECONDS
+
+
+def test_other_smtp_refusals_record_no_wait(monkeypatch: pytest.MonkeyPatch, alerter):
+    monkeypatch.setattr(da_gmail.smtplib, "SMTP_SSL", _FakeSMTP)
+    _FakeSMTP.send_exc = da_gmail.smtplib.SMTPDataError(554, b"5.7.0 message rejected")
+    assert alerter.send_alert("t", "b") is False
+    assert alerter.rate_limit_wait is None
+
+    _FakeSMTP.send_exc = da_gmail.smtplib.SMTPRecipientsRefused({"alice@gmail.com": (550, b"5.1.1 no such user")})
+    assert alerter.send_alert("t", "b") is False
+    assert alerter.rate_limit_wait is None
+
+
 def test_send_alert_returns_false_on_network_oserror(monkeypatch: pytest.MonkeyPatch, alerter):
     def _raise(*_a, **_kw):
         raise OSError("nope")

@@ -33,6 +33,29 @@ SMTP_PORT = 465  # implicit-TLS SMTPS; simpler than STARTTLS on 587
 SMTP_TIMEOUT_SECONDS = 15
 
 
+# Gmail names no time at which a sending limit ends, so the waits are fixed: one attempt an
+# hour after the daily limit, one every 15 minutes after a temporary limit.
+DAILY_LIMIT_WAIT_SECONDS = 60 * 60
+TEMPORARY_LIMIT_WAIT_SECONDS = 15 * 60
+# SMTP reply codes Gmail uses for a temporary refusal.
+_TEMPORARY_CODES = (421, 450, 451, 452)
+
+
+def sending_limit_wait(smtp_code: int, smtp_error: bytes | str) -> float | None:
+    """Seconds to wait when Gmail refused a message because the account sent too many,
+    and None for every other refusal. Gmail answers "550 5.4.5 Daily user sending limit
+    exceeded" for the daily limit, and a 421, 450, 451 or 452 reply that says "rate
+    limited" or "limit exceeded" for a temporary one.
+    """
+
+    text = (smtp_error.decode("utf-8", "replace") if isinstance(smtp_error, bytes) else str(smtp_error)).lower()
+    if smtp_code == 550 and "5.4.5" in text:
+        return DAILY_LIMIT_WAIT_SECONDS
+    if smtp_code in _TEMPORARY_CODES and ("rate" in text or "limit" in text):
+        return TEMPORARY_LIMIT_WAIT_SECONDS
+    return None
+
+
 class GmailAlerter(Alerter):
     """Send each alert as a plain-text email via Gmail SMTP.
 
@@ -62,6 +85,7 @@ class GmailAlerter(Alerter):
         msg["To"] = self.gmail_to
         msg["Subject"] = message_title
         msg.set_content(message_body)
+        self.rate_limit_wait = None
         try:
             ctx = ssl.create_default_context()
             with smtplib.SMTP_SSL(
@@ -79,6 +103,22 @@ class GmailAlerter(Alerter):
                 "not your regular account password.",
                 self.gmail_user,
             )
+            return False
+        except smtplib.SMTPResponseException as exc:
+            self.rate_limit_wait = sending_limit_wait(exc.smtp_code, exc.smtp_error)
+            if self.rate_limit_wait is None:
+                logger.exception("Gmail SMTP send failed for %s", self.gmail_to)
+            else:
+                logger.warning("Gmail refused the message, sending limit reached (SMTP %s)", exc.smtp_code)
+            return False
+        except smtplib.SMTPRecipientsRefused as exc:
+            # One entry per refused recipient, each a reply code and its text.
+            waits = [sending_limit_wait(code, text) for code, text in exc.recipients.values()]
+            self.rate_limit_wait = next((wait for wait in waits if wait is not None), None)
+            if self.rate_limit_wait is None:
+                logger.exception("Gmail SMTP send failed for %s", self.gmail_to)
+            else:
+                logger.warning("Gmail refused the message, sending limit reached")
             return False
         except (smtplib.SMTPException, OSError):
             logger.exception("Gmail SMTP send failed for %s", self.gmail_to)

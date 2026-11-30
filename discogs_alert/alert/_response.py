@@ -17,10 +17,14 @@ mark-as-seen'd; next loop iteration retries (assuming the issue clears).
 from __future__ import annotations
 
 import logging
+import time
 from collections.abc import Mapping
 from typing import Any
 
 logger = logging.getLogger(__name__)
+
+# The wait after a rate-limited send whose response names none.
+DEFAULT_RATE_LIMIT_WAIT_SECONDS = 5 * 60
 
 # Status codes that mean "your auth is dead, don't bother trying again until
 # the user does something" — log loudly so the cause is obvious.
@@ -45,17 +49,33 @@ def parse_retry_after_seconds(headers: Mapping[str, Any]) -> float | None:
         return None
 
 
+def seconds_until(unix_time: Any, now: float | None = None) -> float | None:
+    """Seconds from now until a time given as Unix seconds, as some services name the
+    end of a rate limit. None when the value is missing, unparseable or not in the future.
+    """
+
+    try:
+        remaining = float(unix_time) - (time.time() if now is None else now)
+    except (TypeError, ValueError):
+        return None
+    return remaining if remaining > 0 else None
+
+
 def log_alerter_failure(
     provider: str,
     status_code: int,
     body: bytes | str,
     headers: Mapping[str, Any] | None = None,
-) -> None:
+) -> float | None:
     """Log an alerter HTTP failure at the right level for the response shape.
 
     Authentication-dead (401/403/410) → ERROR with a hint. Rate-limited (429)
     → WARNING with the parsed Retry-After (if present). Other non-2xx →
     ERROR.
+
+    Returns the seconds to wait before the next send when the service
+    rate-limited this one (its Retry-After, or a default), and None for every
+    other failure. Alerters store it as ``rate_limit_wait``.
     """
 
     body_preview = body[:200] if isinstance(body, (bytes, str)) else repr(body)[:200]
@@ -66,7 +86,7 @@ def log_alerter_failure(
             status_code,
             body_preview,
         )
-        return
+        return None
     if status_code == 429:
         retry_after = parse_retry_after_seconds(headers or {})
         retry_msg = f" — Retry-After: {retry_after}s" if retry_after is not None else ""
@@ -76,5 +96,6 @@ def log_alerter_failure(
             retry_msg,
             body_preview,
         )
-        return
+        return DEFAULT_RATE_LIMIT_WAIT_SECONDS if retry_after is None or retry_after < 0 else retry_after
     logger.error("%s notification failed (HTTP %s): %s", provider, status_code, body_preview)
+    return None

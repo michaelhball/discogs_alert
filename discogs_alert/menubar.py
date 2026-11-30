@@ -122,6 +122,8 @@ class MenubarController:
         self.last_alerts_24h: int = 0
         self.last_alerts_total: int = 0
         self.last_error: str | None = None
+        # The last check's counts, for the line that says until when alerts are on hold.
+        self._last_stats: da_loop.IterationStats | None = None
 
     # ---- status formatting --------------------------------------------
 
@@ -161,6 +163,13 @@ class MenubarController:
     def error_str(self) -> str | None:
         return None if self.last_error is None else f"⚠️ {self.last_error}"
 
+    def notice_str(self) -> str | None:
+        """Until when alerts are on hold because the alert service's message limit is
+        reached, or None. Not an error: checking works and the alerts go out afterwards.
+        """
+
+        return None if self._last_stats is None else self._last_stats.alert_hold()
+
     # ---- status from earlier runs ---------------------------------------
 
     def restore_last_run(self) -> None:
@@ -176,10 +185,11 @@ class MenubarController:
             if heartbeat is not None:
                 stats = da_loop.IterationStats.from_dict(heartbeat.get("iteration") or {})
                 checked_at = datetime.fromtimestamp(float(heartbeat["written_at_ts"]))
-                problem = stats.problem() or stats.shortfall()
+                problem = stats.problem() or stats.shortfall() or stats.alert_failure()
                 with self._lock:
                     self.last_check_at = checked_at
                     self.last_error = problem
+                    self._last_stats = stats
         except Exception:
             logger.warning("could not restore the last check from the heartbeat file", exc_info=True)
         self._read_alert_counts()
@@ -310,7 +320,8 @@ class MenubarController:
         da_outage.check_for_config(self.cfg, stats, self._outage_alerter())
         with self._lock:
             self.last_check_at = datetime.now()
-            self.last_error = stats.problem() or stats.shortfall()
+            self.last_error = stats.problem() or stats.shortfall() or stats.alert_failure()
+            self._last_stats = stats
         self._read_alert_counts()
 
     async def _loop_forever(self) -> None:
@@ -503,6 +514,8 @@ class MenubarApp:  # pragma: no cover — wired up to AppKit at runtime, not uni
         ]
         if (err := self.controller.error_str()) is not None:
             items.append(rumps.MenuItem(err, key=""))
+        if (notice := self.controller.notice_str()) is not None:
+            items.append(rumps.MenuItem(notice, key=""))
         items += [
             None,
             rumps.MenuItem(CHECK_NOW_TITLE, callback=self._on_check_now),

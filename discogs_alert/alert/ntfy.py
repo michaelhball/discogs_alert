@@ -62,6 +62,7 @@ class NtfyAlerter(Alerter):
             logger.error("Exception sending ntfy push", exc_info=True)
             return False
         if resp.status_code >= 400:
-            log_alerter_failure("ntfy", resp.status_code, resp.content, resp.headers)
+            self.rate_limit_wait = log_alerter_failure("ntfy", resp.status_code, resp.content, resp.headers)
             return False
+        self.rate_limit_wait = None
         return True

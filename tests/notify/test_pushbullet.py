@@ -1,3 +1,4 @@
+import time
 from unittest.mock import MagicMock
 
 import httpx
@@ -51,3 +52,39 @@ def test_send_alert_returns_false_on_request_exception(monkeypatch: pytest.Monke
     post, _ = _fake_post(raise_exc=httpx.ConnectError("nope"))
     monkeypatch.setattr(httpx, "post", post)
     assert alerter.send_alert("title", "body") is False
+
+
+def _refusal(status_code: int, headers: dict[str, str]):
+    def _post(url, json=None, headers_=None, timeout=None, **_kw):
+        resp = MagicMock()
+        resp.status_code = status_code
+        resp.content = b'{"error":{"code":"ratelimited"}}'
+        resp.headers = headers
+        return resp
+
+    return _post
+
+
+def test_rate_limited_send_waits_until_the_reset_time_pushbullet_names(monkeypatch: pytest.MonkeyPatch, alerter):
+    # Pushbullet gives the end of a rate limit as Unix seconds in `X-Ratelimit-Reset`, with no `Retry-After`.
+    reset_at = time.time() + 1800
+    monkeypatch.setattr(httpx, "post", _refusal(429, {"X-Ratelimit-Reset": str(int(reset_at))}))
+    assert alerter.send_alert("t", "b") is False
+    assert 1790 <= alerter.rate_limit_wait <= 1800
+
+
+def test_rate_limited_send_without_a_reset_time_waits_the_default(monkeypatch: pytest.MonkeyPatch, alerter):
+    monkeypatch.setattr(httpx, "post", _refusal(429, {}))
+    assert alerter.send_alert("t", "b") is False
+    assert alerter.rate_limit_wait == 300
+
+    monkeypatch.setattr(httpx, "post", _refusal(429, {"X-Ratelimit-Reset": str(int(time.time() - 60))}))
+    assert alerter.send_alert("t", "b") is False
+    assert alerter.rate_limit_wait == 300  # a reset time in the past says nothing about the wait
+
+
+def test_dead_token_records_no_wait(monkeypatch: pytest.MonkeyPatch, alerter):
+    monkeypatch.setattr(httpx, "post", _refusal(401, {}))
+    assert alerter.send_alert("t", "b") is False
+    assert alerter.rate_limit_wait is None
+

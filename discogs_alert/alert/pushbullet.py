@@ -10,7 +10,7 @@ import logging
 
 import httpx
 
-from discogs_alert.alert._response import log_alerter_failure
+from discogs_alert.alert._response import log_alerter_failure, seconds_until
 from discogs_alert.alert.base import Alerter
 
 logger = logging.getLogger(__name__)
@@ -32,6 +32,10 @@ class PushbulletAlerter(Alerter):
             logger.error("Exception sending pushbullet push", exc_info=True)
             return False
         if resp.status_code != 200:
-            log_alerter_failure("Pushbullet", resp.status_code, resp.content, resp.headers)
+            self.rate_limit_wait = log_alerter_failure("Pushbullet", resp.status_code, resp.content, resp.headers)
+            if resp.status_code == 429:
+                # Pushbullet names the end of a rate limit as Unix seconds in `X-Ratelimit-Reset`.
+                self.rate_limit_wait = seconds_until(resp.headers.get("X-Ratelimit-Reset")) or self.rate_limit_wait
             return False
+        self.rate_limit_wait = None
         return True

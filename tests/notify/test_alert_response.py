@@ -4,7 +4,7 @@ import logging
 
 import pytest
 
-from discogs_alert.alert._response import log_alerter_failure, parse_retry_after_seconds
+from discogs_alert.alert._response import log_alerter_failure, parse_retry_after_seconds, seconds_until
 
 # -- parse_retry_after_seconds --------------------------------------------
 
@@ -62,6 +62,22 @@ def test_429_logs_at_warning_with_retry_after(caplog: pytest.LogCaptureFixture):
     assert rec.levelno == logging.WARNING
     assert "rate-limited" in rec.getMessage()
     assert "120" in rec.getMessage()
+
+
+def test_seconds_until_reads_a_future_unix_time():
+    assert seconds_until("1100", now=1000) == 100
+    assert seconds_until(1100.5, now=1000) == 100.5
+    assert seconds_until("900", now=1000) is None  # already past
+    assert seconds_until(None, now=1000) is None
+    assert seconds_until("soon", now=1000) is None
+
+
+def test_returns_the_wait_only_for_a_rate_limit():
+    assert log_alerter_failure("ntfy", 429, b"quota", {"Retry-After": "44537"}) == 44537
+    assert log_alerter_failure("ntfy", 429, b"slow", {}) == 300  # the default wait
+    assert log_alerter_failure("ntfy", 429, b"slow", {"Retry-After": "-1"}) == 300
+    assert log_alerter_failure("ntfy", 401, b"dead", {}) is None
+    assert log_alerter_failure("ntfy", 503, b"ouch", {}) is None
 
 
 def test_429_without_retry_after_still_logs_warning(caplog: pytest.LogCaptureFixture):
