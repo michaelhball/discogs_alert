@@ -6,6 +6,15 @@
         <description>Most recent macOS releases of discogs_alert.</description>
         <language>en</language>
         <item>
+            <title>0.1.6</title>
+            <pubDate>Mon, 30 Nov 2026 16:13:06 +0000</pubDate>
+            <sparkle:version>0.1.6</sparkle:version>
+            <sparkle:shortVersionString>0.1.6</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>11.0</sparkle:minimumSystemVersion>
+            <description>&lt;h2&gt;v0.1.6&lt;/h2&gt;</description>
+            <enclosure url="https://github.com/michaelhball/discogs_alert/releases/download/v0.1.6/discogs_alert-0.1.6.dmg" sparkle:edSignature="1DNDxqLC9+D6TATuJPvijZxvON25Agdo8PlaXs4ey2S0DmeuH8EcPYmQUTSYItvLHppwqKIvjeTj4zmb+fIvCg==" length="46452652" type="application/octet-stream" />
+        </item>
+        <item>
             <title>0.1.5</title>
             <pubDate>Sat, 14 Nov 2026 06:57:30 +0000</pubDate>
             <sparkle:version>0.1.5</sparkle:version>
