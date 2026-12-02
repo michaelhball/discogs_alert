@@ -8,7 +8,7 @@ pytest-asyncio runs them in `auto` mode (configured in pyproject).
 import asyncio
 import json
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
@@ -952,7 +952,8 @@ def test_alert_hold_ends_when_its_time_has_passed():
 def test_clock_names_the_date_of_another_day():
     today = datetime.now().replace(hour=14, minute=47, second=0, microsecond=0)
     assert da_loop._clock(today.timestamp()) == "14:47"
-    assert da_loop._clock(datetime(2026, 12, 1, 2, 10).timestamp()) == "1 Dec 02:10"
+    tomorrow = today + timedelta(days=1)
+    assert da_loop._clock(tomorrow.timestamp()) == f"{tomorrow.day} {tomorrow.strftime('%b')} 14:47"
 
 
 async def test_load_wantlist_reads_utf8_regardless_of_the_locale(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
