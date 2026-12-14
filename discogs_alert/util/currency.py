@@ -29,6 +29,9 @@ from discogs_alert.util.system import time_cache
 CurrencyRates = dict[str, int | float]
 
 FRANKFURTER_BASE_URL = "https://api.frankfurter.dev/v1"
+# Second source with the same `/latest?base=XXX` request and response shape (ECB
+# reference rates), tried only when Frankfurter fails.
+FALLBACK_BASE_URL = "https://allratestoday.com/api/compat/frankfurter"
 HTTP_TIMEOUT_SECONDS = 10
 
 # Directory holding the weekly CurrencyRates JSON caches. Lives in the user's data
@@ -96,6 +99,15 @@ def _newest_stale_cache(base_currency: str) -> pathlib.Path | None:
     return candidates[0] if candidates else None
 
 
+def _fetch_rates(base_url: str, base_currency: str) -> CurrencyRates:
+    """GET `{base_url}/latest?base=...` and return its validated `rates` mapping."""
+
+    response = httpx.get(f"{base_url}/latest", params={"base": base_currency}, timeout=HTTP_TIMEOUT_SECONDS)
+    response.raise_for_status()
+    payload = response.json()
+    return _validated_rates(payload.get("rates") if isinstance(payload, dict) else None)
+
+
 @time_cache(seconds=3600)
 def get_currency_rates(base_currency: str) -> CurrencyRates:
     """Fetch live currency exchange rates from Frankfurter.
@@ -132,12 +144,11 @@ def get_currency_rates(base_currency: str) -> CurrencyRates:
             logger.warning("Failed to read currency cache %s; refetching", cache_file, exc_info=True)
 
     try:
-        response = httpx.get(
-            f"{FRANKFURTER_BASE_URL}/latest", params={"base": base_currency}, timeout=HTTP_TIMEOUT_SECONDS
-        )
-        response.raise_for_status()
-        payload = response.json()
-        rates = _validated_rates(payload.get("rates") if isinstance(payload, dict) else None)
+        try:
+            rates = _fetch_rates(FRANKFURTER_BASE_URL, base_currency)
+        except (httpx.HTTPError, ValueError) as exc:
+            logger.warning("Frankfurter failed (%s); trying %s", exc, FALLBACK_BASE_URL)
+            rates = _fetch_rates(FALLBACK_BASE_URL, base_currency)
     except (httpx.HTTPError, ValueError) as exc:
         # Upstream is unreachable / errored / returned junk. Fall back to the
         # newest stale cache for this base currency if we have one — rates only

@@ -175,6 +175,25 @@ def test_no_stale_cache_means_we_still_raise(monkeypatch: pytest.MonkeyPatch):
         da_currency.get_currency_rates("EUR")
 
 
+def test_falls_back_to_second_source_when_frankfurter_fails(monkeypatch: pytest.MonkeyPatch):
+    """With no cache at all, a Frankfurter failure should try the fallback source
+    before raising."""
+
+    calls: list[str] = []
+
+    def fake_get(url, params=None, timeout=None):
+        calls.append(url)
+        if url.startswith(da_currency.FRANKFURTER_BASE_URL):
+            raise httpx.ConnectError("nope")
+        return _fake_response(200, {"base": "EUR", "rates": {"USD": 1.2}})()
+
+    monkeypatch.setattr(httpx, "get", fake_get)
+    rates = da_currency.get_currency_rates("EUR")
+
+    assert calls == [f"{da_currency.FRANKFURTER_BASE_URL}/latest", f"{da_currency.FALLBACK_BASE_URL}/latest"]
+    assert rates == {"USD": 1.2, "EUR": 1.0}
+
+
 def test_convert_currency_uses_rates(mock_currency_rates, rates: da_currency.CurrencyRates):
     assert da_currency.convert_currency(1, "GBP", "EUR") == 1 / rates["GBP"]
     assert da_currency.convert_currency(1, "CHF", "EUR") == 1 / rates["CHF"]
