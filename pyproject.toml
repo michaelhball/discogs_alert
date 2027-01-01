@@ -18,7 +18,7 @@ dependencies = [
     "beautifulsoup4>=4.15,<5",
     "click>=8.5.1,<9",
     "curl_cffi>=0.17.0,<0.18",
-    "httpx>=0.28.1,<0.29",
+    "httpx>=0.28.1,<0.30",
     "pydantic>=2.14.3,<3",
     # beautifulsoup4 pulls soupsieve in; the floor keeps installs off the releases with
     # the denial-of-service advisories GHSA-mmhr-3c5m-f64f, GHSA-6655-6qjp-jx7x and GHSA-7g44-g9rc-x53w.
@@ -70,7 +70,7 @@ app = [
 ]
 
 [build-system]
-requires = ["uv_build==0.13.9"]
+requires = ["uv_build==0.14.0"]
 build-backend = "uv_build"
 
 [tool.uv.build-backend]
