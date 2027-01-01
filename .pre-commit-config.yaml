@@ -9,14 +9,14 @@ repos:
 # Ruff: lint + import-order + tidy-imports. Mirrors the `ruff (Python 3.x)`
 # CI matrix — same config (`[tool.ruff]` in pyproject.toml).
 - repo: https://github.com/astral-sh/ruff-pre-commit
-  rev: 9026c9127e153371d7a78dfcb0c45ae2046a3d10  # frozen: v0.17.6
+  rev: 580f4ecf88124e8226fb96231fe92f115d14b339  # frozen: v0.17.8
   hooks:
     - id: ruff
       args: ["--fix"]
 
 # uv.lock stays in step with pyproject.toml.
 - repo: https://github.com/astral-sh/uv-pre-commit
-  rev: 00eaed0068329eb6ca6bcb8de7b46c372d8d1c19  # frozen: 0.13.9
+  rev: 9c045ec19dc98040ec6b39dc18b1939e9640187a  # frozen: 0.14.0
   hooks:
     - id: uv-lock
 
